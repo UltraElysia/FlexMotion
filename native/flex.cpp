@@ -59,7 +59,13 @@ Config config(){
 int64_t now(){timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000LL+t.tv_nsec;}
 template<class T>T readAt(const void* p,size_t offset){T v;memcpy(&v,(const char*)p+offset,sizeof v);return v;}
 struct Pair {float from,to;};
-struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;};
+#include "radii.hpp"
+struct Vec{uintptr_t vt;float x,y;};struct R{uintptr_t vt;Vec a[4];};static_assert(sizeof(R)==72);
+P (*setter)(P,SP,const R*);uintptr_t rv,vv;
+static std::atomic<int> amplitude{100};
+std::atomic<bool> enabled{false},pullMode{false};
+#define DIAG(...) __android_log_print(ANDROID_LOG_INFO,"FlexCorners",__VA_ARGS__)
+struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;Radii corners{};};
 // ABI pinned below. Walk the tree without constructing an STL object or borrowing any data past the call.
 void iconBasis(P p,Motion& m){
  if(!m.icon)return;
@@ -85,12 +91,19 @@ bool decode(P p,Config cfg,Motion& m){
     if(!p || (readAt<int>(p,64)!=2 && readAt<int>(p,64)!=1) || !(cfg&0xff0000ff00ffULL))return false;
     size_t n=readAt<size_t>(p,32); if(n<4||n>96)return false;
     P todo[16],node=readAt<P>(p,24);int top=0,mask=0;
-    Pair a[4]={};float damping=0,response=0;
+    Radii channels{};Pair a[4]={};float damping=0,response=0;
     const char* keys[]={"centerX","centerY","width","height"};
     while(node || top){
         if(!node){node=todo[--top];continue;}
         if(!n-- || top>=16 || (uintptr_t(node)&7))return false;
         unsigned tag=readAt<unsigned char>(node,32);
+        if(enabled.load()&&tag==18){
+            const char* names[]={"cornerTLX","cornerTLY","cornerTRX","cornerTRY","cornerBLX","cornerBLY","cornerBRX","cornerBRY"};
+            for(int j=0;j<8;j++)if(!memcmp((char*)node+33,names[j],9)){
+                P prop=readAt<P>(node,56);
+                if(prop&&!(uintptr_t(prop)&7))channels.add(j,readAt<Pair>(prop,16));else channels.mask|=256;
+            }
+        }
         for(int i=0;i<4;i++){
             size_t len=strlen(keys[i]);
             if(tag!=len*2 || memcmp((char*)node+33,keys[i],len))continue;
@@ -121,9 +134,13 @@ bool decode(P p,Config cfg,Motion& m){
  auto ratio=[&](int i){return float((cfg>>(8*i))&255)/100.f;};
  m.iconRot=(cfg>>56)&1;m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
  m.depth=1.25f*fmaxf(w,h)*100.f/fmaxf(.01f,140.f*ratio(1));
- m.stretch=65.f*ratio(2)*.0022f;m.duration=.5f*ratio(3);
- m.pivot=fmaxf(.01f,.65f*ratio(4));m.rt=fmaxf(.01f,1.70f*ratio(6));
+ m.stretch=65.f*ratio(2)*.0022f;m.duration=ratio(3);
+ m.pivot=fmaxf(.01f,.65f*ratio(4));m.rt=fmaxf(.01f,3.40f*ratio(6));
  }iconBasis(p,m);
+    if(enabled.load()){
+        if(rawDist>=2)m.corners=channels;
+        DIAG("id=%d icon=%d open=%d channels=%x valid=%d",readAt<int>(p,72),m.icon,open,channels.mask,m.corners.ready());
+    }
     return true;
 }
 // Analytical zero-velocity step used only as a clock. Stop on first crossing, not on settling.
@@ -139,6 +156,11 @@ float tiltClock(float t,const Motion& m){float at=m.peak*m.pivot;return t<at?t/m
 float turnBase(float,float,const Motion&);
 float turn(float t,float p,const Motion& m){
  if(t<=0||p>=.90f)return 0;
+ if(m.duration>1 && t<m.peak){
+    float u=t/m.peak;
+    t=m.peak*(u+(m.duration-1)*u*(1-u));
+    p=progress(t,m.damping,m.response);
+ }
  if(m.duration<.5f)return 2*m.duration*turnBase(t,p,m);
  return turnBase(t,p,m);
 }
@@ -159,7 +181,7 @@ float turnBase(float t,float p,const Motion& m){
  return gain;
 }
 struct Pose{float x,y,z,depth;};
-struct Slot {P sc;int layer,id;Motion m;int64_t begin;unsigned rev;bool cancel;int retries; bool inherited;bool reversing;Pose last,from;int64_t seen,blendStart;};
+struct Slot {P sc;int layer,id;Motion m;int64_t begin;unsigned rev;bool cancel;int retries; bool inherited;bool reversing;Pose last,from;int64_t seen,blendStart;bool dirty;Radii saved;float lastP;};
 Slot slots[8];
 pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 std::atomic<ALooper*> loop{nullptr};
@@ -180,7 +202,7 @@ void submit(P sc,int id,const Motion* m,bool stopping=false){
         if(m){
             if(!s.sc){sys.retain(sc);s.sc=sc;}
             bool keep=s.sc && !s.cancel && s.id==id && m->opening==s.m.opening && s.m.icon==m->icon && (s.inherited||m->icon) && now()-s.begin<350000000;
-            if(keep){pthread_mutex_unlock(&lock);return;}
+            if(keep){if(enabled.load()){s.m.corners=m->corners;s.rev=++sequence;}pthread_mutex_unlock(&lock);return;}
             auto stampNow=now();
             bool bridge=s.last.depth>0 && s.m.icon==m->icon && stampNow-s.seen<65000000 && stampNow>=s.seen;
             s.reversing=bridge && (s.m.opening!=m->opening || s.reversing);s.from=bridge?s.last:Pose{};s.blendStart=bridge?stampNow:0;
@@ -205,6 +227,7 @@ P onAdjust(P tx,SP sc,SP params){
     P result=adjust(tx,sc,params);
     if(sc && *sc && params && *params){
         Motion m{}; if(decode(*params,config(),m))submit(*sc,readAt<int>(*params,72),&m);
+        else if(enabled.load()){pthread_mutex_lock(&lock);for(auto& x:slots)if(x.sc==*sc){x.m.corners={};x.rev=++sequence;}pthread_mutex_unlock(&lock);}
     }
     return result;
 }
@@ -245,6 +268,7 @@ void tick(int64_t stamp){
     for(int i=0;i<8;i++)if(mate[i]>=0){auto &x=batch[i];auto &y=batch[mate[i]];
         if(y.blendStart>x.blendStart){x.blendStart=y.blendStart;x.from=y.from;x.reversing=y.reversing;
         pthread_mutex_lock(&lock);if(slots[i].rev==x.rev){slots[i].blendStart=x.blendStart;slots[i].from=x.from;slots[i].reversing=x.reversing;}pthread_mutex_unlock(&lock);}}
+    bool write[8]={},mod[8]={};float cp[8]={};
     Pose output[8]{};
     P tx=sys.create();int err=-1;
     for(int i=0;i<8;i++){
@@ -261,7 +285,8 @@ void tick(int64_t stamp){
             float a=m.angle*v*m.pos, q=m.opening?p:1.f-p;
             float scale=layerScale(s.m,q);
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
-            float depth=m.depth*(1.f-pulse);
+            bool pull=pullMode.load()&&paired&&!end&&!s.reversing&&!batch[mate[i]].reversing&&s.id>=0&&s.id==batch[mate[i]].id&&s.m.corners.ready()&&batch[mate[i]].m.corners.ready();
+            float depth=m.depth*(1.f-pulse)*(pull?1.f-.14f*(amplitude.load()*.01f)*corner::weight(q)*v:1.f);
             float roll=end?0:rollFor(m.roll*v*m.pos,m.x);
             Pose out{-m.y*a,m.x*a,roll,depth};
             const Slot& src=paired && batch[mate[i]].blendStart>s.blendStart?batch[mate[i]]:s;
@@ -277,6 +302,26 @@ void tick(int64_t stamp){
                 out.z+=(src.from.z-out.z)*k;out.depth+=(src.from.depth-out.depth)*k;
             }
             output[i]=out;
+            if(enabled.load()){
+                const Slot& other=paired?batch[mate[i]]:s;
+                float u=fminf(1,fmaxf(0,p));
+                bool both=paired&&s.id==other.id&&s.id>=0&&s.m.corners.ready()&&other.m.corners.ready()&&!s.reversing&&!other.reversing&&!other.cancel;
+                mod[i]=both&&!end&&u>0&&u<1;
+                write[i]=mod[i]||s.dirty;
+                if(write[i]){
+                    bool replaced=s.dirty&&s.begin>s.seen;
+                    auto& c=mod[i]?s.m.corners:s.saved;
+                    cp[i]=replaced&&!mod[i]?s.lastP:end&&!s.cancel&&!other.cancel?1.f:u;
+                    R r{rv,{}};
+                    for(int j=0;j<8;j++){
+                        auto& a=r.a[j/2];a.vt=vv;
+                        float radius=c.value(j,cp[i],m.opening,m.x,m.y,mod[i]&&!pull);
+                        if(pull&&mod[i])radius=corner::pull(radius,j,m.x,m.y,m.opening?cp[i]:1-cp[i],amplitude.load()*.01f);
+                        (j%2?a.y:a.x)=fminf(4096.f,radius);
+                    }
+                    setter(tx,&s.sc,&r);
+                }
+            }
             if(m.iconRot){
                 // 开启：完全等同 v1.1.27——零旋转不提交，无收尾清零
                 if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
@@ -297,7 +342,14 @@ void tick(int64_t stamp){
         if(!fresh){sys.destroy(tx);return;}
         err=sys.apply(tx,false,false);sys.destroy(tx);
         if(!err){pthread_mutex_lock(&lock);
-            for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].rev==batch[i].rev){slots[i].last=output[i];slots[i].seen=now();}
+            for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].sc==batch[i].sc&&batch[i].sc){
+                auto& slot=slots[i];
+                if(write[i]){
+                    if(slot.dirty!=mod[i])DIAG("layer=%d mod=%d progress=%f",slot.layer,mod[i],cp[i]);
+                    slot.dirty=mod[i];slot.saved=batch[i].m.corners;slot.lastP=cp[i];
+                }
+                if(slot.rev!=batch[i].rev)continue;
+                slots[i].last=output[i];slots[i].seen=now();}
             pthread_mutex_unlock(&lock);}
     }
     for(int i=0;i<8;i++){
@@ -334,17 +386,22 @@ P run(P){
     }
 }
 // Exact system image only: no guessing private ABI after OTA, no private dlopen dependency.
-int findGui(struct dl_phdr_info* info,size_t,void* out){
-    const char* n=info->dlpi_name;
-    if(n && strstr(n,"libgui.so")){ *static_cast<uintptr_t*>(out)=info->dlpi_addr; return 1; }
-    return 0;
+int findGui(dl_phdr_info* info,size_t,P out){
+    const char* name=info->dlpi_name;if(!name)return 0;
+    const char* base=strrchr(name,'/');if(strcmp(base?base+1:name,"libgui.so"))return 0;
+    uintptr_t addr=info->dlpi_addr;
+    constexpr unsigned char id[]={0x8c,0x0b,0xc2,0xc8,0xce,0xb8,0x63,0xe5,0xcf,0xd5,0x83,0x5a,0xfb,0xa1,0xf1,0xab};
+    for(int i=0;i<info->dlpi_phnum;i++){
+        auto& h=info->dlpi_phdr[i];
+        if(h.p_type==PT_NOTE && h.p_vaddr<=0x358 && h.p_vaddr+h.p_memsz>=0x368 && readAt<unsigned>( (P)addr,0x348)==4 && readAt<unsigned>((P)addr,0x34c)==16 && readAt<unsigned>((P)addr,0x350)==3 && !memcmp((P)(addr+0x354),"GNU",4) && !memcmp((P)(addr+0x358),id,16)){
+            *static_cast<uintptr_t*>(out)=addr;return 1;
+        }
+    }return 0;
 }
-static void* guiH=nullptr;
-// 优先按导出符号名解析，找不到才回退到本机偏移
-static P guiSym(const char* name,uintptr_t base,uintptr_t off){
-    if(!guiH) guiH=dlopen("libgui.so",RTLD_NOLOAD|RTLD_NOW);
-    if(guiH){ P s=dlsym(guiH,name); if(s) return s; }
-    return base? reinterpret_cast<P>(base+off): nullptr;
+static P guiSym(const char* name,uintptr_t b){
+ static P h=nullptr;if(!h)h=dlopen("libgui.so",RTLD_NOLOAD|RTLD_NOW);
+ P p=h&&b?dlsym(h,name):nullptr;Dl_info info{};
+ return p&&dladdr(p,&info)&&uintptr_t(info.dli_fbase)==b?p:nullptr;
 }
 uintptr_t resolve(){
     P h=dlopen("libandroid.so",RTLD_NOW|RTLD_LOCAL);if(!h)return 0;
@@ -354,10 +411,10 @@ uintptr_t resolve(){
     LOAD(retain,"ASurfaceControl_acquire");LOAD(release,"ASurfaceControl_release");
     LOAD(choreo,"AChoreographer_getInstance");LOAD(post,"AChoreographer_postFrameCallback64");
 #undef LOAD
-    sys.rotate=(decltype(sys.rotate))guiSym("_ZN7android21SurfaceComposerClient11Transaction18setSurfaceRotationERKNS_2spINS_14SurfaceControlEEEffffffffff",b,0x1b6968);
-    sys.stretch=(decltype(sys.stretch))guiSym("_ZN7android21SurfaceComposerClient11Transaction16setStretchEffectERKNS_2spINS_14SurfaceControlEEERKNS_13StretchEffectE",b,0x1b65c0);
-    sys.apply=(decltype(sys.apply))guiSym("_ZN7android21SurfaceComposerClient11Transaction5applyEbb",b,0x11af48);
-    sys.layer=(decltype(sys.layer))guiSym("_ZNK7android14SurfaceControl10getLayerIdEv",b,0x1b2124);
+    sys.rotate=(decltype(sys.rotate))guiSym("_ZN7android21SurfaceComposerClient11Transaction18setSurfaceRotationERKNS_2spINS_14SurfaceControlEEEffffffffff",b);
+    sys.stretch=(decltype(sys.stretch))guiSym("_ZN7android21SurfaceComposerClient11Transaction16setStretchEffectERKNS_2spINS_14SurfaceControlEEERKNS_13StretchEffectE",b);
+    sys.apply=(decltype(sys.apply))guiSym("_ZN7android21SurfaceComposerClient11Transaction5applyEbb",b);
+    sys.layer=(decltype(sys.layer))guiSym("_ZNK7android14SurfaceControl10getLayerIdEv",b);
     if(!(sys.create&&sys.destroy&&sys.retain&&sys.release&&sys.rotate&&sys.apply&&sys.layer))return 0;
     return b?b:1;
 }
@@ -368,15 +425,23 @@ extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig
 extern "C" JNIEXPORT Callback native_init(const API* api){
     if(!api||!api->hook||strcmp(getprogname(),"com.miui.home")||once.test_and_set())return loaded;
     uintptr_t b=resolve();
-    if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui symbols unavailable");return loaded; }
-    P pStart=guiSym("_ZN7android21SurfaceComposerClient11Transaction16startSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b,0x1b7564);
-    P pStop =guiSym("_ZN7android21SurfaceComposerClient11Transaction15stopSFAnimationERKNS_2spINS_14SurfaceControlEEEi",b,0x1b765c);
-    P pAdj  =guiSym("_ZN7android21SurfaceComposerClient11Transaction17adjustSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b,0x1b75d8);
+    if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui build ID mismatch or symbols unavailable");return loaded; }
+    P pStart=guiSym("_ZN7android21SurfaceComposerClient11Transaction16startSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
+    P pStop =guiSym("_ZN7android21SurfaceComposerClient11Transaction15stopSFAnimationERKNS_2spINS_14SurfaceControlEEEi",b);
+    P pAdj  =guiSym("_ZN7android21SurfaceComposerClient11Transaction17adjustSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
     if(!pStart || api->hook(pStart,(P)onStart,(P*)&original)!=0){
         __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: GUI ABI or start hook unavailable");return loaded;
     }
     int st=pStop?api->hook(pStop,(P)onStop,(P*)&stop):-1;
     int ad=pAdj?api->hook(pAdj,(P)onAdjust,(P*)&adjust):-1;
+    char flag[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.corners",flag);
+    setter=(decltype(setter))guiSym("_ZN7android21SurfaceComposerClient11Transaction15setCornerRadiusERKNS_2spINS_14SurfaceControlEEERKNS_3gui11CornerRadiiE",b);
+    rv=uintptr_t(guiSym("_ZTVN7android3gui11CornerRadiiE",b));vv=uintptr_t(guiSym("_ZTVN7android3gui4Vec2E",b));
+    bool abi=rv&&vv&&setter&&!st&&!ad;rv+=16;vv+=16;
+    char soft[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.pull",soft);
+    char level[PROP_VALUE_MAX]={};if(__system_property_get("debug.flexmotion.pull_amt",level)>0)amplitude.store(bound(atoi(level),0,200));
+    DIAG("pull amount=%d",amplitude.load());
+    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("build=8c0bc2c8ceb863e5cfd5835afba1f1ab abi=%d enabled=%d",abi,enabled.load());
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;

@@ -11,7 +11,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -43,7 +45,10 @@ class MainActivity : ComponentActivity() {
         Thread {
             val ok=runCatching {
                 val saved="P"+ConfigProvider.read(this@MainActivity).joinToString(",")
-                                val cmd="""setprop debug.flexmotion.config $saved || exit 4; old=${'$'}(pidof com.miui.home) || exit 1; kill -TERM ${'$'}old || exit 2; sleep 1; am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME -p com.miui.home >/dev/null || exit 3; sleep 2; new=${'$'}(pidof com.miui.home) && [ -n "${'$'}new" ] && [ "${'$'}old" != "${'$'}new" ]"""
+                                val pull=if(ConfigProvider.prefs(this@MainActivity).getBoolean("pull",false)) 1 else 0
+                val corners=if(ConfigProvider.prefs(this@MainActivity).getBoolean("corners",false)) 1 else 0
+                val strength=ConfigProvider.prefs(this@MainActivity).getInt("pullAmount",100).coerceIn(0,200)
+                val cmd="""setprop debug.flexmotion.pull_amt $strength || exit 4; setprop debug.flexmotion.pull $pull || exit 4; setprop debug.flexmotion.corners $corners || exit 4; setprop debug.flexmotion.config $saved || exit 4; old=${'$'}(pidof com.miui.home) || exit 1; kill -TERM ${'$'}old || exit 2; sleep 1; am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME -p com.miui.home >/dev/null || exit 3; sleep 2; new=${'$'}(pidof com.miui.home) && [ -n "${'$'}new" ] && [ "${'$'}old" != "${'$'}new" ]"""
                 val proc=ProcessBuilder("su","-c",cmd).redirectErrorStream(true).start()
                 proc.waitFor(30,java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue()==0
             }.getOrDefault(false)
@@ -96,15 +101,13 @@ class MainActivity : ComponentActivity() {
                     GlassNavigationItem(ImageVector.vectorResource(R.drawable.nav_info), label = "关于")
                 )
                 Box(Modifier.fillMaxSize()) {
-                    // Only the opaque page layer is recorded. The bar is a sibling, never its own input.
-                    Box(Modifier.matchParentSize().then(capture).background(Brush.verticalGradient(
-                        if (dark) listOf(Color(0xFF19273B), Color(0xFF10141C), Color(0xFF131724))
-                        else listOf(Color(0xFFDDEEFF), Color(0xFFF5F8FC), Color(0xFFEFEEFB))
-                    ))) {
+                    val scrolls = listOf(rememberScrollState(), rememberScrollState())
+                    val active = scrolls[pager.currentPage]
+                    Box(Modifier.matchParentSize().then(capture).background(if (dark) Color.Black else Color(0xFFF5F5F5))) {
                         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                         ), verticalAlignment = Alignment.Top) { page ->
-                            Page {
+                            Page(scrolls[page]) {
                                 if (page == 0) {
                                     Settings(values, ::save) { showRestart = true }
                                 } else {
@@ -115,9 +118,19 @@ class MainActivity : ComponentActivity() {
                                         restore = { importBackup.launch(arrayOf("application/json","text/plain","*/*")) }
                                     )
                                 }
-                            }
                         }
                     }
+                    }
+                    GlassTopAppBar(title = if (pager.currentPage == 0) "FlexMotion" else "关于",
+                        isContentScrolled = active.canScrollBackward, expandable = false,
+                        progressiveBlur = true, backdrop = backdrop, buttonSize = 44.dp,
+                        style = GlassDefaults.style(dark),
+                        bandBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)),
+                        actions = {
+                            GlassIconButton(onClick = { showRestart = true }, size = 44.dp) {
+                                Icon(painterResource(R.drawable.ic_restart), "重启桌面", Modifier.size(24.dp), tint = textColor())
+                            }
+                        })
                     if (showRestart) RestartDialog(
                         dismiss = { showRestart = false },
                         confirm = {
@@ -142,13 +155,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.1.37"
+private const val VERSION = "1.2.0"
 private val panelShape = RoundedCornerShape(26.dp)
 
 @Composable
-private fun Page(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()
-        .padding(start = 20.dp, end = 20.dp, top = 32.dp, bottom = 110.dp),
+private fun Page(scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding().navigationBarsPadding()
+        .padding(start = 20.dp, end = 20.dp, top = 76.dp, bottom = 110.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
@@ -157,14 +170,14 @@ private fun Page(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    val surface = if (isSystemInDarkTheme()) Color(0xFF202936) else Color.White
-    Column(Modifier.fillMaxWidth().background(surface, panelShape)
-        .border(1.dp, Color.White.copy(alpha = 0.09f), panelShape).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    val surface = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White
+    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = surface)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+    }
 }
 
 @Composable
-private fun textColor(): Color = if (isSystemInDarkTheme()) Color(0xFFEDF2FA) else Color(0xFF1B2028)
+private fun textColor(): Color = if (isSystemInDarkTheme()) Color.White else Color(0xFF1B2028)
 
 @Composable
 private fun GroupTitle(text: String) {
@@ -185,12 +198,8 @@ private fun Rule() {
 
 @Composable
 private fun Action(label: String, modifier: Modifier, primary: Boolean = false, click: () -> Unit) {
-    val tint = MiuixTheme.colorScheme.primary
-    Box(modifier.clip(RoundedCornerShape(18.dp))
-        .background(if (primary) Color(0xFF315FC7) else tint.copy(alpha = 0.10f))
-        .clickable(role = Role.Button, onClick = click).heightIn(min = 50.dp).padding(10.dp),
-        contentAlignment = Alignment.Center) {
-        Text(label, color = if (primary) Color.White else tint, fontWeight = FontWeight.Medium)
+    Button(onClick = click, modifier = modifier, colors = if (primary) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors()) {
+        Text(label, color = if (primary) Color.White else textColor(), fontWeight = FontWeight.Medium)
     }
 }
 
@@ -199,10 +208,7 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
     fun update(i: Int, n: Int) {
         if (values[i] != n) save(values.toMutableList().also { it[i] = n })
     }
-    Column(Modifier.padding(start = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("FlexMotion", fontSize = 32.sp, fontWeight = FontWeight.SemiBold, color = textColor())
-        Note("系统桌面 · 动画设置 · $VERSION")
-    }
+    Note("调整后请重启系统桌面以应用设置。")
     GroupTitle("角度")
     Panel {
         Control("平面倾斜角度", values[5], 0..200, "%") { update(5, it) }
@@ -212,23 +218,39 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
     GroupTitle("节奏")
     Panel {
         Control("翻转速度", values[3], 0..200, "%") { update(3, it) }
-        Note("数值越低，翻转越缓。")
+        Note("100% 对应上版 200%，最高为上版两倍。")
         Rule()
         Control("回正起点", values[4], 0..200, "%") { update(4, it) }
         Note("数值越小，越早开始回正。")
         Rule()
         Control("回正时长", values[6], 0..200, "%") { update(6, it) }
-        Note("数值越大，回正越慢。")
+        Note("100% 对应上版 200%，越大回正越慢。")
+    }
+    GroupTitle("实验")
+    val cp = ConfigProvider.prefs(androidx.compose.ui.platform.LocalContext.current)
+    var corners by remember { mutableStateOf(cp.getBoolean("corners", false)) }
+    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
+        SwitchPreference(title="差速四角", summary="仅限本机已验证系统。重启桌面生效，缺少原生圆角参数时跳过。", checked=corners, onCheckedChange={ corners=it; cp.edit().putBoolean("corners",it).apply() })
+    }
+    var pull by remember { mutableStateOf(cp.getBoolean("pull", false)) }
+    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
+        Column(Modifier.fillMaxWidth()) {
+            var amount by remember { mutableStateOf(cp.getInt("pullAmount",100).coerceIn(0,200)) }
+            SwitchPreference(title="柔性牵引", summary="独立启用。近角延迟舒展，远角先拉开，透视同步变化。重启桌面生效。",checked=pull,onCheckedChange={pull=it;cp.edit().putBoolean("pull",it).apply()})
+            androidx.compose.animation.AnimatedVisibility(visible=pull, enter=androidx.compose.animation.expandVertically(), exit=androidx.compose.animation.shrinkVertically()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=18.dp)) {
+                    Rule()
+                    Spacer(Modifier.height(14.dp))
+                    Control("牵引形变幅度",amount,0..200,"%") { n -> amount=n;cp.edit().putInt("pullAmount",n).apply() }
+                    Note("100% 为上版幅度，0% 关闭牵引。调整后重启桌面生效。")
+                }
+            }
+        }
     }
     GroupTitle("图标")
-    Panel {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("旋转图标层", color = textColor(), fontSize = 17.sp)
-                Note("开启时图标与卡片一起倾斜；关闭可消除展开边缘的白线。")
-            }
-            Switch(checked = values[7] == 1, onCheckedChange = { update(7, if (it) 1 else 0) })
-        }
+    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
+        SwitchPreference(title = "旋转图标层", summary = "图标随卡片一起倾斜。关闭后可能缓解展开时的边缘白线。",
+            checked = values[7] == 1, onCheckedChange = { update(7, if (it) 1 else 0) })
     }
     GroupTitle("透视")
     Panel {
@@ -237,7 +259,7 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         Control("弹性透视（实验）", values[2], 0..200, "%") { update(2, it) }
         Note("通过改变透视深度模拟弹性，不弯曲边缘。0% 关闭。")
     }
-    Text("100% 对应你的原设置；图标旋转关闭可消除边缘白线。", modifier = Modifier.padding(horizontal = 6.dp),
+    Text("100% 对应你的原设置。", modifier = Modifier.padding(horizontal = 6.dp),
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Action("恢复默认", Modifier.weight(1f)) {

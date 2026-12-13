@@ -276,7 +276,12 @@ void tick(int64_t stamp){
                 out.z+=(src.from.z-out.z)*k;out.depth+=(src.from.depth-out.depth)*k;
             }
             output[i]=out;
-            sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
+            if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
+                if(end){
+                sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);
+            }else if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f){
+                sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
+            }
         }
     }
     if(tx){

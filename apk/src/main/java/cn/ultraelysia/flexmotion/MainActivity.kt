@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.1.25"
+private const val VERSION = "1.1.28"
 private val panelShape = RoundedCornerShape(26.dp)
 
 @Composable
@@ -165,6 +165,13 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun textColor(): Color = if (isSystemInDarkTheme()) Color(0xFFEDF2FA) else Color(0xFF1B2028)
+
+@Composable
+private fun GroupTitle(text: String) {
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+}
 
 @Composable
 private fun Note(text: String) {
@@ -196,11 +203,14 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         Text("FlexMotion", fontSize = 32.sp, fontWeight = FontWeight.SemiBold, color = textColor())
         Note("系统桌面 · 动画设置 · $VERSION")
     }
+    GroupTitle("角度")
     Panel {
         Control("平面倾斜角度", values[5], 0..200, "%") { update(5, it) }
         Rule()
         Control("三维翻转角度", values[0], 0..200, "%") { update(0, it) }
-        Rule()
+    }
+    GroupTitle("节奏")
+    Panel {
         Control("翻转速度", values[3], 0..200, "%") { update(3, it) }
         Note("数值越低，翻转越缓。")
         Rule()
@@ -209,10 +219,11 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         Rule()
         Control("回正时长", values[6], 0..200, "%") { update(6, it) }
         Note("数值越大，回正越慢。")
-        Rule()
-        Control("透视强度", values[1], 0..200, "%") { update(1, it) }
     }
+    GroupTitle("透视")
     Panel {
+        Control("透视强度", values[1], 0..200, "%") { update(1, it) }
+        Rule()
         Control("弹性透视（实验）", values[2], 0..200, "%") { update(2, it) }
         Note("通过改变透视深度模拟弹性，不弯曲边缘。0% 关闭。")
     }

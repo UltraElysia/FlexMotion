@@ -54,7 +54,7 @@ Config config(){
 int64_t now(){timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000LL+t.tv_nsec;}
 template<class T>T readAt(const void* p,size_t offset){T v;memcpy(&v,(const char*)p+offset,sizeof v);return v;}
 struct Pair {float from,to;};
-struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;};
+struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;};
 // ABI pinned below. Walk the tree without constructing an STL object or borrowing any data past the call.
 void iconBasis(P p,Motion& m){
  if(!m.icon)return;
@@ -107,10 +107,12 @@ bool decode(P p,Config cfg,Motion& m){
     bool open=after>before;
     if(fmaxf(before,after)<1.1f*fminf(before,after))return false;
     float dx=(a[0].from-a[0].to)*(open?1:-1),dy=(a[1].from-a[1].to)*(open?1:-1);
-    float len=hypotf(dx,dy); if(len<2)return false;
+    const float rawDist=hypotf(dx,dy);
+    if(rawDist<2.f){dx=0.f;dy=-1.f;}
+    float len=fmaxf(hypotf(dx,dy),2.f);
     float w=fmaxf(a[2].to,a[2].from),h=fmaxf(a[3].to,a[3].from);
     len=fmaxf(len,.18f*fminf(w,h));
-    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(.90f,damping,response);if(cfg&percentFlag){
+    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(.90f,damping,response);if(cfg&percentFlag){
  auto ratio=[&](int i){return float((cfg>>(8*i))&255)/100.f;};
  m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
  m.depth=1.25f*fmaxf(w,h)*100.f/fmaxf(.01f,140.f*ratio(1));
@@ -230,7 +232,7 @@ void tick(int64_t stamp){
         if(!follow.inherited){
             follow.begin=lead.begin;
             auto &c=follow.m;auto &a=lead.m;
-            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;
+            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;c.pos=a.pos;
             follow.inherited=true;
             pthread_mutex_lock(&lock);
             if(slots[jj].rev==card.rev && slots[ii].rev==icon.rev){slots[dst].m=c;slots[dst].begin=follow.begin;slots[dst].inherited=true;}
@@ -253,11 +255,11 @@ void tick(int64_t stamp){
         bool end=s.cancel||phase>=.90f||t>=.75f;ended[i]=end;
         float v=end?0:turn(tiltTime,phase,m);
         if(tx){
-            float a=m.angle*v, q=m.opening?p:1.f-p;
+            float a=m.angle*v*m.pos, q=m.opening?p:1.f-p;
             float scale=layerScale(s.m,q);
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
             float depth=m.depth*(1.f-pulse);
-            float roll=end?0:rollFor(m.roll*v,m.x);
+            float roll=end?0:rollFor(m.roll*v*m.pos,m.x);
             static std::atomic<unsigned> samples{0};
             if(s.m.icon && fabsf(roll)>.01f && samples++<80)__android_log_print(ANDROID_LOG_INFO,"FlexMotion","111 icon paired=%d progress=%.3f tilt=%.2f roll=%.2f",int(paired),q,a*57.29578,roll*57.29578);
             Pose out{-m.y*a,m.x*a,roll,depth};

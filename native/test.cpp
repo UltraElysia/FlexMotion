@@ -24,7 +24,14 @@ int main(){
     for(int n:{65,90,100,120}){Motion r{};r.rt=1.35f;r.peak=.088f;r.pivot=n*.01f;float at=r.peak*r.pivot;assert(fabsf(tiltClock(at,r)-r.peak)<.00001f);assert(fabsf(tiltClock(at+.135f,r)-.188f)<.00001f);printf("pivot %d%% %.1fms PASS\n",n,at*1000);}
     assert(parse("20,140,65,50,85")==pack(20,140,65,50,85));
     Motion m{};assert(decode(&p,pack(15,100,80),m)&&m.opening&&m.x<0&&m.y<0);
-    Motion solo{};assert(decode(&p,parse("0,100,0,75,90,12"),solo)&&solo.angle==0&&solo.roll>.20f);assert(decode(&p,parse("20,100,0,75,85,0"),solo)&&solo.angle>.34f&&solo.roll==0);puts("independent axes PASS");
+    Motion solo{};assert(decode(&p,parse("0,100,0,75,90,12"),solo)&&solo.angle==0&&solo.roll>.20f);assert(decode(&p,parse("20,100,0,75,85,0"),solo)&&solo.angle>.34f&&solo.roll==0);
+    {Motion edge{};assert(decode(&p,pack(15,100,0,75,90,5,150),edge));assert(edge.pos>.9f);
+     float sx=props[0][4],sy=props[1][4];
+     props[0][4]=props[0][5];props[1][4]=props[1][5];
+     Motion center{};assert(decode(&p,pack(15,100,0,75,90,5,150),center));assert(fabsf(center.pos-.35f)<.001f);
+     props[0][4]=sx;props[1][4]=sy;
+     printf("radial: edge %.2f center %.2f\n",edge.pos,center.pos);}
+puts("independent axes PASS");
     for(int n:{80,135,150,200}){Motion r{};assert(decode(&p,pack(15,100,0,75,90,5,n),r));float at=r.peak*r.pivot;assert(fabsf(tiltClock(at,r)-r.peak)<.00001f);assert(fabsf(tiltClock(at+.001f*n,r)-r.peak-.1f)<.00001f);}
     assert(parse("15,100,0,75,90,5,180")==pack(15,100,0,75,90,5,180));puts("return time PASS");
     Motion before{},after{};assert(decode(&p,pack(15,140,65,50,65,3,170),before));assert(decode(&p,parse("P100,100,100,100,100,100,100"),after));

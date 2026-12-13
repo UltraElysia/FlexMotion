@@ -1,4 +1,4 @@
-package io.eta.flexmotion
+package cn.ultraelysia.flexmotion
 
 import android.os.Bundle
 import android.widget.Toast
@@ -20,7 +20,6 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.material.*
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
@@ -107,15 +106,11 @@ class MainActivity : ComponentActivity() {
                         ), verticalAlignment = Alignment.Top) { page ->
                             Page {
                                 if (page == 0) {
-                                    Settings(values, ::save, backup = { exportBackup.launch("FlexMotion-backup.json") }, restore = { importBackup.launch(arrayOf("application/json","text/plain","*/*")) }) { showRestart = true }
+                                    Settings(values, ::save) { showRestart = true }
                                 } else {
                                     About(
-                                        openGitHub = {
-                                            runCatching {startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/UltraElysia")))}.onFailure {android.widget.Toast.makeText(this@MainActivity,"没有可用的浏览器",0).show()}
-                                        },
-                                        openCoolapk = {
-                                            runCatching {startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://www.coolapk.com/u/22896455")))}.onFailure {android.widget.Toast.makeText(this@MainActivity,"没有可用的浏览器",0).show()}
-                                        },
+                                        openGitHub = { runCatching {startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/UltraElysia")))}.onFailure {android.widget.Toast.makeText(this@MainActivity,"没有可用的浏览器",0).show()} },
+                                        openCoolapk = { runCatching {startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://www.coolapk.com/u/22896455")))}.onFailure {android.widget.Toast.makeText(this@MainActivity,"没有可用的浏览器",0).show()} },
                                         backup = { exportBackup.launch("FlexMotion-backup.json") },
                                         restore = { importBackup.launch(arrayOf("application/json","text/plain","*/*")) }
                                     )
@@ -147,7 +142,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.1.8"
+private const val VERSION = "1.1.25"
 private val panelShape = RoundedCornerShape(26.dp)
 
 @Composable
@@ -161,25 +156,15 @@ private fun Page(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun textColor(): Color =
-    if (isSystemInDarkTheme()) Color(0xFFEDF2FA) else Color(0xFF1B2028)
-
-@Composable
 private fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val surface = if (dark) Color(0xFF202936) else Color.White
-    val edge = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF1B2028).copy(alpha = 0.06f)
+    val surface = if (isSystemInDarkTheme()) Color(0xFF202936) else Color.White
     Column(Modifier.fillMaxWidth().background(surface, panelShape)
-        .border(1.dp, edge, panelShape).padding(20.dp),
+        .border(1.dp, Color.White.copy(alpha = 0.09f), panelShape).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
 }
 
 @Composable
-private fun GroupTitle(text: String) {
-    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        modifier = Modifier.padding(start = 12.dp, top = 2.dp))
-}
+private fun textColor(): Color = if (isSystemInDarkTheme()) Color(0xFFEDF2FA) else Color(0xFF1B2028)
 
 @Composable
 private fun Note(text: String) {
@@ -203,32 +188,19 @@ private fun Action(label: String, modifier: Modifier, primary: Boolean = false, 
 }
 
 @Composable
-private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, backup: () -> Unit, restore: () -> Unit, restart: () -> Unit) {
+private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -> Unit) {
     fun update(i: Int, n: Int) {
         if (values[i] != n) save(values.toMutableList().also { it[i] = n })
     }
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("FlexMotion", fontSize = 32.sp, fontWeight = FontWeight.SemiBold, color = textColor())
-            Note("系统桌面 · 动画设置 · $VERSION")
-        }
-        Box(Modifier.size(46.dp).clip(RoundedCornerShape(50)).background(
-            MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.10f)
-        ).clickable(role = Role.Button, onClick = restart), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.ic_restart), contentDescription = "重启桌面", modifier = Modifier.size(24.dp))
-        }
+    Column(Modifier.padding(start = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("FlexMotion", fontSize = 32.sp, fontWeight = FontWeight.SemiBold, color = textColor())
+        Note("系统桌面 · 动画设置 · $VERSION")
     }
-    GroupTitle("角度")
     Panel {
         Control("平面倾斜角度", values[5], 0..200, "%") { update(5, it) }
-        Note("卡片左右倾斜的幅度，0% 只保留透视。")
         Rule()
         Control("三维翻转角度", values[0], 0..200, "%") { update(0, it) }
-        Note("空间翻转的幅度，0% 只保留平面旋转。")
-    }
-    GroupTitle("节奏")
-    Panel {
+        Rule()
         Control("翻转速度", values[3], 0..200, "%") { update(3, it) }
         Note("数值越低，翻转越缓。")
         Rule()
@@ -237,19 +209,20 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, backup: () ->
         Rule()
         Control("回正时长", values[6], 0..200, "%") { update(6, it) }
         Note("数值越大，回正越慢。")
-    }
-    GroupTitle("透视")
-    Panel {
-        Control("透视强度", values[1], 0..200, "%") { update(1, it) }
-        Note("透视的景深强弱。")
         Rule()
+        Control("透视强度", values[1], 0..200, "%") { update(1, it) }
+    }
+    Panel {
         Control("弹性透视（实验）", values[2], 0..200, "%") { update(2, it) }
         Note("通过改变透视深度模拟弹性，不弯曲边缘。0% 关闭。")
     }
     Text("100% 对应你的原设置，调整后自动保存。", modifier = Modifier.padding(horizontal = 6.dp),
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
-    Action("恢复默认", Modifier.fillMaxWidth()) {
-        save(List(7){100})
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Action("恢复默认", Modifier.weight(1f)) {
+            save(List(7){100})
+        }
+        Action("重启桌面", Modifier.weight(1f), primary = true, click = restart)
     }
 }
 
@@ -258,7 +231,7 @@ private fun RestartDialog(dismiss: () -> Unit, confirm: () -> Unit) {
     Dialog(onDismissRequest = dismiss) {
         Column(Modifier.widthIn(max = 420.dp).verticalScroll(rememberScrollState())) {
             Panel {
-                Text("重启系统桌面？", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = textColor())
+                Text("重启系统桌面？", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Note("需要 Root 权限。将同步动画参数至临时系统属性。桌面将短暂消失，不会清除布局。")
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Action("取消", Modifier.weight(1f), click = dismiss)
@@ -297,8 +270,28 @@ private fun About(openGitHub: () -> Unit, openCoolapk: () -> Unit, backup: () ->
         Rule()
         Action("导入备份", Modifier.fillMaxWidth(), click = restore)
     }
-    Text("备份文件包含全部七项参数，可随时导入恢复。", modifier = Modifier.padding(horizontal = 6.dp),
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
+    var credits by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Row(Modifier.fillMaxWidth().clickable { credits = !credits }, verticalAlignment = Alignment.CenterVertically) {
+            Text("开源库与致谢", modifier = Modifier.weight(1f), color = textColor())
+            Text(if (credits) "收起" else "展开", color = MiuixTheme.colorScheme.primary, fontSize = 14.sp)
+        }
+        if (credits) {
+            Credit("MIUIX", "Compose 版小米界面组件库", "compose-miuix-ui / miuix")
+            Credit("LSPosed · libxposed", "Xposed 框架 API", "LSPosed / LSPosed")
+        }
+    }
+}
+
+@Composable
+private fun Credit(name: String, desc: String, ref: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = textColor(), fontSize = 15.sp)
+            Text(desc, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+        Text(ref, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
 }
 
 @Composable

@@ -1,4 +1,4 @@
-package io.eta.flexmotion;
+package cn.ultraelysia.flexmotion;
 
 import android.app.Application;
 import android.app.AndroidAppHelper;
@@ -37,7 +37,7 @@ public final class Entry implements IXposedHookLoadPackage {
             Runnable reload = new Runnable() {
                 int retries;
                 public void run() {
-                    try (Cursor c = r.query(android.net.Uri.parse("content://io.eta.flexmotion.config/current"),null,null,null,null)) {
+                    try (Cursor c = r.query(android.net.Uri.parse("content://cn.ultraelysia.flexmotion.config/current"),null,null,null,null)) {
                         if (c == null || !c.moveToFirst()) throw new IllegalStateException("no config");
                         setConfig(c.getInt(0),c.getInt(1),c.getInt(2),c.getInt(3),c.getColumnCount()>4?c.getInt(4):90,c.getColumnCount()>5?c.getInt(5):Math.round(c.getInt(0)*.31f),c.getColumnCount()>6?c.getInt(6):150);
                         retries = 0;
@@ -49,7 +49,7 @@ public final class Entry implements IXposedHookLoadPackage {
                 }
             };
             try {
-                r.registerContentObserver(android.net.Uri.parse("content://io.eta.flexmotion.config/current"),false,new ContentObserver(worker){
+                r.registerContentObserver(android.net.Uri.parse("content://cn.ultraelysia.flexmotion.config/current"),false,new ContentObserver(worker){
                     public void onChange(boolean self) {
                         worker.removeCallbacks(reload);
                         worker.postDelayed(reload,60);

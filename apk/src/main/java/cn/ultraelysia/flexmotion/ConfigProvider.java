@@ -1,11 +1,11 @@
-package io.eta.flexmotion;
+package cn.ultraelysia.flexmotion;
 
 import android.content.*;
 import android.database.*;
 import android.net.Uri;
 
 public final class ConfigProvider extends ContentProvider {
-    static final Uri URI = Uri.parse("content://io.eta.flexmotion.config/current");
+    static final Uri URI = Uri.parse("content://cn.ultraelysia.flexmotion.config/current");
     static SharedPreferences prefs(Context c) {
         return c.createDeviceProtectedStorageContext().getSharedPreferences("motion", Context.MODE_PRIVATE);
     }
@@ -26,7 +26,7 @@ public final class ConfigProvider extends ContentProvider {
         cursor.addRow(new Object[]{v[0],v[1],v[2],v[3],v[4],v[5],v[6]});
         return cursor;
     }
-    public String getType(Uri uri) { return URI.equals(uri) ? "vnd.android.cursor.item/vnd.io.eta.flexmotion.config" : null; }
+    public String getType(Uri uri) { return URI.equals(uri) ? "vnd.android.cursor.item/vnd.cn.ultraelysia.flexmotion.config" : null; }
     public Uri insert(Uri uri,ContentValues v) { throw new UnsupportedOperationException(); }
     public int delete(Uri uri,String where,String[] args) { throw new UnsupportedOperationException(); }
     public int update(Uri uri,ContentValues v,String where,String[] args) { throw new UnsupportedOperationException(); }

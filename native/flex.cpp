@@ -323,42 +323,49 @@ P run(P){
     }
 }
 // Exact system image only: no guessing private ABI after OTA, no private dlopen dependency.
-int findGui(dl_phdr_info* info,size_t,P out){
-    const char* name=info->dlpi_name;if(!name)return 0;
-    const char* base=strrchr(name,'/');if(strcmp(base?base+1:name,"libgui.so"))return 0;
-    uintptr_t addr=info->dlpi_addr;
-    constexpr unsigned char id[]={0x8c,0x0b,0xc2,0xc8,0xce,0xb8,0x63,0xe5,0xcf,0xd5,0x83,0x5a,0xfb,0xa1,0xf1,0xab};
-    for(int i=0;i<info->dlpi_phnum;i++){
-        auto& h=info->dlpi_phdr[i];
-        if(h.p_type==PT_NOTE && h.p_vaddr<=0x358 && h.p_vaddr+h.p_memsz>=0x368 && !memcmp((P)(addr+0x358),id,16)){
-            *static_cast<uintptr_t*>(out)=addr;return 1;
-        }
-    }return 0;
+int findGui(struct dl_phdr_info* info,size_t,void* out){
+    const char* n=info->dlpi_name;
+    if(n && strstr(n,"libgui.so")){ *static_cast<uintptr_t*>(out)=info->dlpi_addr; return 1; }
+    return 0;
+}
+static void* guiH=nullptr;
+// 优先按导出符号名解析，找不到才回退到本机偏移
+static P guiSym(const char* name,uintptr_t base,uintptr_t off){
+    if(!guiH) guiH=dlopen("libgui.so",RTLD_NOLOAD|RTLD_NOW);
+    if(guiH){ P s=dlsym(guiH,name); if(s) return s; }
+    return base? reinterpret_cast<P>(base+off): nullptr;
 }
 uintptr_t resolve(){
     P h=dlopen("libandroid.so",RTLD_NOW|RTLD_LOCAL);if(!h)return 0;
-    uintptr_t b=0;dl_iterate_phdr(findGui,&b);if(!b)return 0;
+    uintptr_t b=0;dl_iterate_phdr(findGui,&b);
 #define LOAD(field,name) sys.field=reinterpret_cast<decltype(sys.field)>(dlsym(h,name))
     LOAD(create,"ASurfaceTransaction_create");LOAD(destroy,"ASurfaceTransaction_delete");
     LOAD(retain,"ASurfaceControl_acquire");LOAD(release,"ASurfaceControl_release");
     LOAD(choreo,"AChoreographer_getInstance");LOAD(post,"AChoreographer_postFrameCallback64");
 #undef LOAD
-    sys.rotate=(decltype(sys.rotate))(b+0x1b6968);sys.stretch=(decltype(sys.stretch))(b+0x1b65c0);
-    sys.apply=(decltype(sys.apply))(b+0x11af48);sys.layer=(decltype(sys.layer))(b+0x1b2124);
-    return sys.create&&sys.destroy&&sys.retain&&sys.release?b:0;
+    sys.rotate=(decltype(sys.rotate))guiSym("_ZN7android21SurfaceComposerClient11Transaction18setSurfaceRotationERKNS_2spINS_14SurfaceControlEEEffffffffff",b,0x1b6968);
+    sys.stretch=(decltype(sys.stretch))guiSym("_ZN7android21SurfaceComposerClient11Transaction16setStretchEffectERKNS_2spINS_14SurfaceControlEEERKNS_13StretchEffectE",b,0x1b65c0);
+    sys.apply=(decltype(sys.apply))guiSym("_ZN7android21SurfaceComposerClient11Transaction5applyEbb",b,0x11af48);
+    sys.layer=(decltype(sys.layer))guiSym("_ZNK7android14SurfaceControl10getLayerIdEv",b,0x1b2124);
+    if(!(sys.create&&sys.destroy&&sys.retain&&sys.release&&sys.rotate&&sys.apply&&sys.layer))return 0;
+    return b?b:1;
 }
 void loaded(const char*,P){}
 std::atomic_flag once=ATOMIC_FLAG_INIT;
 }
-extern "C" JNIEXPORT void JNICALL Java_io_eta_flexmotion_Entry_setConfig(JNIEnv*,jclass,jint a,jint d,jint s,jint duration,jint pivot,jint roll,jint rt){setting.store(pct(a,d,s,duration,pivot,roll,rt));}
+extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig(JNIEnv*,jclass,jint a,jint d,jint s,jint duration,jint pivot,jint roll,jint rt){setting.store(pct(a,d,s,duration,pivot,roll,rt));}
 extern "C" JNIEXPORT Callback native_init(const API* api){
     if(!api||!api->hook||strcmp(getprogname(),"com.miui.home")||once.test_and_set())return loaded;
     uintptr_t b=resolve();
-    if(!b || api->hook((P)(b+0x1b7564),(P)onStart,(P*)&original)!=0){
+    if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui symbols unavailable");return loaded; }
+    P pStart=guiSym("_ZN7android21SurfaceComposerClient11Transaction16startSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b,0x1b7564);
+    P pStop =guiSym("_ZN7android21SurfaceComposerClient11Transaction15stopSFAnimationERKNS_2spINS_14SurfaceControlEEEi",b,0x1b765c);
+    P pAdj  =guiSym("_ZN7android21SurfaceComposerClient11Transaction17adjustSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b,0x1b75d8);
+    if(!pStart || api->hook(pStart,(P)onStart,(P*)&original)!=0){
         __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: GUI ABI or start hook unavailable");return loaded;
     }
-    int st=api->hook((P)(b+0x1b765c),(P)onStop,(P*)&stop);
-    int ad=api->hook((P)(b+0x1b75d8),(P)onAdjust,(P*)&adjust);
+    int st=pStop?api->hook(pStop,(P)onStop,(P*)&stop):-1;
+    int ad=pAdj?api->hook(pAdj,(P)onAdjust,(P*)&adjust):-1;
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;

@@ -1,0 +1,3 @@
+pluginManagement { repositories { mavenCentral(); google() } }
+dependencyResolutionManagement { repositories { maven { url 'https://api.xposed.info/'; content { includeGroup 'de.robv.android.xposed' } }; mavenCentral(); google() } }
+rootProject.name='FlexMotion'

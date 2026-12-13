@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.1.37"
+private const val VERSION = "1.2.1"
 private val panelShape = RoundedCornerShape(26.dp)
 
 @Composable

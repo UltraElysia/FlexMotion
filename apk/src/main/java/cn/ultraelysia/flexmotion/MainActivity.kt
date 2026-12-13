@@ -78,8 +78,8 @@ class MainActivity : ComponentActivity() {
                         val restored=runCatching{
                             val text=contentResolver.openInputStream(uri)?.use{ it.readBytes().decodeToString() } ?: error("no stream")
                             val arr=JSONObject(text).getJSONArray("values")
-                            require(arr.length()==7)
-                            List(7){ i -> arr.getInt(i).coerceIn(0,200) }
+                            require(arr.length()>=7)
+                            List(8){ i -> if(i==7) (if(arr.length()>7) arr.getInt(i) else 1).coerceIn(0,1) else arr.getInt(i).coerceIn(0,200) }
                         }.getOrNull()
                         if(restored!=null){ save(restored); Toast.makeText(this@MainActivity,"已导入备份",Toast.LENGTH_SHORT).show() }
                         else Toast.makeText(this@MainActivity,"备份文件无效",Toast.LENGTH_SHORT).show()
@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.1.28"
+private const val VERSION = "1.1.37"
 private val panelShape = RoundedCornerShape(26.dp)
 
 @Composable
@@ -220,6 +220,16 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         Control("回正时长", values[6], 0..200, "%") { update(6, it) }
         Note("数值越大，回正越慢。")
     }
+    GroupTitle("图标")
+    Panel {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("旋转图标层", color = textColor(), fontSize = 17.sp)
+                Note("开启时图标与卡片一起倾斜；关闭可消除展开边缘的白线。")
+            }
+            Switch(checked = values[7] == 1, onCheckedChange = { update(7, if (it) 1 else 0) })
+        }
+    }
     GroupTitle("透视")
     Panel {
         Control("透视强度", values[1], 0..200, "%") { update(1, it) }
@@ -227,11 +237,11 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         Control("弹性透视（实验）", values[2], 0..200, "%") { update(2, it) }
         Note("通过改变透视深度模拟弹性，不弯曲边缘。0% 关闭。")
     }
-    Text("100% 对应你的原设置，调整后自动保存。", modifier = Modifier.padding(horizontal = 6.dp),
+    Text("100% 对应你的原设置；图标旋转关闭可消除边缘白线。", modifier = Modifier.padding(horizontal = 6.dp),
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 14.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Action("恢复默认", Modifier.weight(1f)) {
-            save(List(7){100})
+            save(List(7){100}+1)
         }
         Action("重启桌面", Modifier.weight(1f), primary = true, click = restart)
     }

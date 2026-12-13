@@ -10,7 +10,7 @@ import de.robv.android.xposed.*;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 public final class Entry implements IXposedHookLoadPackage {
-    public static native void setConfig(int angle, int depth, int flex, int duration,int pivot,int roll,int returnTime);
+    public static native void setConfig(int angle, int depth, int flex, int duration,int pivot,int roll,int returnTime,int iconRot);
     private static final String TAG = "FlexMotion";
     private static Handler worker;
     public void handleLoadPackage(LoadPackageParam p) {
@@ -39,7 +39,7 @@ public final class Entry implements IXposedHookLoadPackage {
                 public void run() {
                     try (Cursor c = r.query(android.net.Uri.parse("content://cn.ultraelysia.flexmotion.config/current"),null,null,null,null)) {
                         if (c == null || !c.moveToFirst()) throw new IllegalStateException("no config");
-                        setConfig(c.getInt(0),c.getInt(1),c.getInt(2),c.getInt(3),c.getColumnCount()>4?c.getInt(4):90,c.getColumnCount()>5?c.getInt(5):Math.round(c.getInt(0)*.31f),c.getColumnCount()>6?c.getInt(6):150);
+                        setConfig(c.getInt(0),c.getInt(1),c.getInt(2),c.getInt(3),c.getColumnCount()>4?c.getInt(4):90,c.getColumnCount()>5?c.getInt(5):Math.round(c.getInt(0)*.31f),c.getColumnCount()>6?c.getInt(6):150,c.getColumnCount()>7?c.getInt(7):0);
                         retries = 0;
                     } catch (UnsatisfiedLinkError e) { Log.w(TAG,"setConfig unavailable",e); }
                     catch (RuntimeException e) {

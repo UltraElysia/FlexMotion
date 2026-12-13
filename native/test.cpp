@@ -8,7 +8,7 @@ int main(){
     auto b=resolve();assert(b);P tx=sys.create();assert(tx);sys.destroy(tx);
     printf("Android load, GUI build ID, transaction lifetime OK; vsync=%d\n",!!sys.post);
     assert(parse("30,10,120")==pack(20,85,100));assert(parse("1,2,x")==pack(15,100,0));
-    Java_cn_ultraelysia_flexmotion_Entry_setConfig(nullptr,nullptr,-1,170,42,75,90,0,150);assert(config()==pct(0,170,42,75,90,0,150));
+    Java_cn_ultraelysia_flexmotion_Entry_setConfig(nullptr,nullptr,-1,170,42,75,90,0,150,0);assert(config()==pct(0,170,42,75,90,0,150));
     struct Node{P left,right,parent;long flags;char name[24];P prop;} nodes[4]={};
     struct Params{long header[2];P begin,root;size_t count;long unused[3];int type,pad,id;} p={{},nodes,nodes,4,{},2,0,123};
     float props[4][10]={};const char* keys[]={"centerX","centerY","width","height"};

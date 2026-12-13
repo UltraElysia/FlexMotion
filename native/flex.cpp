@@ -34,18 +34,23 @@ std::atomic<Config> setting{0};
 constexpr int bound(int x,int a,int b){return x<a?a:x>b?b:x;}
 Config pack(int a,int d,int s,int duration=75,int pivot=90,int roll=-1,int rt=150){return (Config(bound(rt,80,200))<<48)| (Config(bound(roll<0?(bound(a,0,20)*31+50)/100:roll,0,15))<<40)| (Config(bound(pivot,65,120))<<32)| (unsigned(bound(duration,50,100))<<24)|bound(a,0,20)|(bound(d,85,160)<<8)|(bound(s,0,100)<<16);}
 constexpr Config percentFlag=1ULL<<63;
-Config pct(int a,int d,int s,int speed,int pivot,int roll,int rt){int v[]={a,d,s,speed,pivot,roll,rt};Config out=percentFlag;for(int i=0;i<7;i++)out|=Config(bound(v[i],0,200))<<(8*i);return out;}
+Config pct(int a,int d,int s,int speed,int pivot,int roll,int rt,int iconRot=1){int v[]={a,d,s,speed,pivot,roll,rt};Config out=percentFlag;for(int i=0;i<7;i++)out|=Config(bound(v[i],0,200))<<(8*i);if(iconRot)out|=Config(1)<<56;return out;}
 Config parse(const char* text){
  bool normalized=*text=='P';if(normalized)++text;
- int v[7]={0,0,0,75,90,-1,150};
- for(int n=0;n<7;n++){
+ int v[8]={0,0,0,75,90,-1,150,1};
+ int n=0;
+ for(;n<8;n++){
   if(*text<'0'||*text>'9')break;
   int a=0;while(*text>='0'&&*text<='9'){a=a*10+(*text++-'0');if(a>999)return pack(15,100,0);}v[n]=a;
-  if(!*text&&n==6&&normalized)return pct(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
-  if(!*text&&n>=2)return pack(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+  if(!*text){++n;break;}
   if(*text!=',')break;
   ++text;
- }return pack(15,100,0);
+ }
+ if(normalized){
+  if(n>=7)return pct(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]);
+  if(n>=3)return pct(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+ }else if(n>=3)return pack(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+ return pack(15,100,0);
 }
 Config config(){
     Config v=setting.load(); if(v)return v;
@@ -54,7 +59,7 @@ Config config(){
 int64_t now(){timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000LL+t.tv_nsec;}
 template<class T>T readAt(const void* p,size_t offset){T v;memcpy(&v,(const char*)p+offset,sizeof v);return v;}
 struct Pair {float from,to;};
-struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;};
+struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;};
 // ABI pinned below. Walk the tree without constructing an STL object or borrowing any data past the call.
 void iconBasis(P p,Motion& m){
  if(!m.icon)return;
@@ -114,7 +119,7 @@ bool decode(P p,Config cfg,Motion& m){
     len=fmaxf(len,.18f*fminf(w,h));
     m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(.90f,damping,response);if(cfg&percentFlag){
  auto ratio=[&](int i){return float((cfg>>(8*i))&255)/100.f;};
- m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
+ m.iconRot=(cfg>>56)&1;m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
  m.depth=1.25f*fmaxf(w,h)*100.f/fmaxf(.01f,140.f*ratio(1));
  m.stretch=65.f*ratio(2)*.0022f;m.duration=.5f*ratio(3);
  m.pivot=fmaxf(.01f,.65f*ratio(4));m.rt=fmaxf(.01f,1.70f*ratio(6));
@@ -193,8 +198,6 @@ float rollFor(float tilt,float x){return tilt*x/fmaxf(.32f,fabsf(x));}
 P onStart(P tx,SP sc,SP params){
     P result=original(tx,sc,params);
     if(sc && *sc && params && *params){Motion m{};bool ok=decode(*params,config(),m);
-        static std::atomic<unsigned> logs{0};
-        if(logs++<100)__android_log_print(ANDROID_LOG_INFO,"FlexMotion","111 type=%d accepted=%d opening=%d",readAt<int>(*params,64),int(ok),int(m.opening));
         submit(*sc,readAt<int>(*params,72),ok?&m:nullptr);}
     return result;
 }
@@ -232,7 +235,7 @@ void tick(int64_t stamp){
         if(!follow.inherited){
             follow.begin=lead.begin;
             auto &c=follow.m;auto &a=lead.m;
-            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;c.pos=a.pos;
+            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;c.pos=a.pos;c.iconRot=a.iconRot;
             follow.inherited=true;
             pthread_mutex_lock(&lock);
             if(slots[jj].rev==card.rev && slots[ii].rev==icon.rev){slots[dst].m=c;slots[dst].begin=follow.begin;slots[dst].inherited=true;}
@@ -260,8 +263,6 @@ void tick(int64_t stamp){
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
             float depth=m.depth*(1.f-pulse);
             float roll=end?0:rollFor(m.roll*v*m.pos,m.x);
-            static std::atomic<unsigned> samples{0};
-            if(s.m.icon && fabsf(roll)>.01f && samples++<80)__android_log_print(ANDROID_LOG_INFO,"FlexMotion","111 icon paired=%d progress=%.3f tilt=%.2f roll=%.2f",int(paired),q,a*57.29578,roll*57.29578);
             Pose out{-m.y*a,m.x*a,roll,depth};
             const Slot& src=paired && batch[mate[i]].blendStart>s.blendStart?batch[mate[i]]:s;
             if(!end && src.blendStart){
@@ -276,10 +277,15 @@ void tick(int64_t stamp){
                 out.z+=(src.from.z-out.z)*k;out.depth+=(src.from.depth-out.depth)*k;
             }
             output[i]=out;
-            if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
-                if(end){
+            if(m.iconRot){
+                // 开启：完全等同 v1.1.27——零旋转不提交，无收尾清零
+                if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
+                    sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
+            }else if(s.m.icon){
+                // 关闭：图标层不参与旋转，避免边缘白线
+            }else if(end){
                 sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);
-            }else if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f){
+            }else{
                 sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
             }
         }
@@ -358,7 +364,7 @@ uintptr_t resolve(){
 void loaded(const char*,P){}
 std::atomic_flag once=ATOMIC_FLAG_INIT;
 }
-extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig(JNIEnv*,jclass,jint a,jint d,jint s,jint duration,jint pivot,jint roll,jint rt){setting.store(pct(a,d,s,duration,pivot,roll,rt));}
+extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig(JNIEnv*,jclass,jint a,jint d,jint s,jint duration,jint pivot,jint roll,jint rt,jint iconRot){setting.store(pct(a,d,s,duration,pivot,roll,rt,iconRot));}
 extern "C" JNIEXPORT Callback native_init(const API* api){
     if(!api||!api->hook||strcmp(getprogname(),"com.miui.home")||once.test_and_set())return loaded;
     uintptr_t b=resolve();

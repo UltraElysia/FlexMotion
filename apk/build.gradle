@@ -10,8 +10,8 @@ android {
   applicationId 'cn.ultraelysia.flexmotion'
   minSdk 27
   targetSdk 34
-  versionCode 10200
-  versionName "1.2.0"
+  versionCode 10300
+  versionName "1.3.0"
   ndk { abiFilters 'arm64-v8a' }
  }
  sourceSets.main { manifest.srcFile 'AndroidManifest.xml'; res.srcDirs=['res']; assets.srcDirs=['assets']; jniLibs.srcDirs=['build/flexlibs'] }

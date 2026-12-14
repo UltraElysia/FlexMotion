@@ -31,6 +31,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import top.yukonga.miuix.kmp.blur.drawBackdrop
+import top.yukonga.miuix.kmp.blur.progressiveBlur
+import top.yukonga.miuix.kmp.blur.ProgressiveBlur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +52,8 @@ class MainActivity : ComponentActivity() {
                                 val pull=if(ConfigProvider.prefs(this@MainActivity).getBoolean("pull",false)) 1 else 0
                 val corners=if(ConfigProvider.prefs(this@MainActivity).getBoolean("corners",false)) 1 else 0
                 val strength=ConfigProvider.prefs(this@MainActivity).getInt("pullAmount",100).coerceIn(0,200)
-                val cmd="""setprop debug.flexmotion.pull_amt $strength || exit 4; setprop debug.flexmotion.pull $pull || exit 4; setprop debug.flexmotion.corners $corners || exit 4; setprop debug.flexmotion.config $saved || exit 4; old=${'$'}(pidof com.miui.home) || exit 1; kill -TERM ${'$'}old || exit 2; sleep 1; am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME -p com.miui.home >/dev/null || exit 3; sleep 2; new=${'$'}(pidof com.miui.home) && [ -n "${'$'}new" ] && [ "${'$'}old" != "${'$'}new" ]"""
+                val logs=if(ConfigProvider.prefs(this@MainActivity).getBoolean("logs",false)) 1 else 0
+                val cmd="""setprop debug.flexmotion.logs $logs || exit 4; setprop debug.flexmotion.pull_amt $strength || exit 4; setprop debug.flexmotion.pull $pull || exit 4; setprop debug.flexmotion.corners $corners || exit 4; setprop debug.flexmotion.config $saved || exit 4; old=${'$'}(pidof com.miui.home) || exit 1; kill -TERM ${'$'}old || exit 2; sleep 1; am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME -p com.miui.home >/dev/null || exit 3; sleep 2; new=${'$'}(pidof com.miui.home) && [ -n "${'$'}new" ] && [ "${'$'}old" != "${'$'}new" ]"""
                 val proc=ProcessBuilder("su","-c",cmd).redirectErrorStream(true).start()
                 proc.waitFor(30,java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue()==0
             }.getOrDefault(false)
@@ -98,7 +103,7 @@ class MainActivity : ComponentActivity() {
                 val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
                 val items = listOf(
                     GlassNavigationItem(ImageVector.vectorResource(R.drawable.nav_tune), label = "动画"),
-                    GlassNavigationItem(ImageVector.vectorResource(R.drawable.nav_info), label = "关于")
+                    GlassNavigationItem(ImageVector.vectorResource(R.drawable.nav_info), label = "详情")
                 )
                 Box(Modifier.fillMaxSize()) {
                     val scrolls = listOf(rememberScrollState(), rememberScrollState())
@@ -107,7 +112,7 @@ class MainActivity : ComponentActivity() {
                         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                         ), verticalAlignment = Alignment.Top) { page ->
-                            Page(scrolls[page]) {
+                            Page(scrolls[page], if(page==0 && pager.currentPage==0) values else null) {
                                 if (page == 0) {
                                     Settings(values, ::save) { showRestart = true }
                                 } else {
@@ -121,7 +126,38 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     }
-                    GlassTopAppBar(title = if (pager.currentPage == 0) "FlexMotion" else "关于",
+                    if(pager.currentPage==0){
+                        val targetFold=foldProgress(active)
+                        val delayedFold=androidx.compose.animation.core.animateFloatAsState(
+                            targetValue=targetFold,
+                            animationSpec=androidx.compose.animation.core.spring(dampingRatio=.73f,stiffness=420f),
+                            visibilityThreshold=.001f,label="Preview fold"
+                        )
+                        val travel=(.24f*targetFold+.76f*delayedFold.value).coerceIn(-.09f,1.09f)
+                        val f=travel.coerceIn(0f,1f)
+                        val bounce=((f-travel)*60f).coerceIn(-1.5f,1.5f)
+                        Box(Modifier.fillMaxWidth()) {
+                            if(backdrop!=null) Box(Modifier.matchParentSize().drawBackdrop(backdrop=backdrop,shape={androidx.compose.ui.graphics.RectangleShape},effects={progressiveBlur(22.dp.toPx(),22.dp.toPx(),ProgressiveBlur.Top)}))
+                            Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top=(76-66*f+bounce).dp),contentAlignment=Alignment.TopCenter){MotionDemo(values,f)}
+                        }
+                        Box(Modifier.fillMaxWidth().statusBarsPadding().height(132.dp)){
+                            val titleFollow=androidx.compose.animation.core.animateFloatAsState(targetValue=targetFold,animationSpec=androidx.compose.animation.core.spring(dampingRatio=1f,stiffness=520f),visibilityThreshold=.001f,label="Title follow")
+                            LetterTitle((.24f*targetFold+.76f*titleFollow.value).coerceIn(0f,1f),values)
+                            Box(Modifier.align(Alignment.TopEnd).padding(end=14.dp,top=(7.33f+19.67f*f).dp)){
+                                val firstTop=if(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<550)226f else 296f
+                                val overlap=with(androidx.compose.ui.platform.LocalDensity.current){active.value/density}+51.33f+19.67f*f-firstTop
+                                val glass=(overlap/22f).coerceIn(0f,1f)
+                                Box(Modifier.size(44.dp),contentAlignment=Alignment.Center){
+                                    if(glass>0f) Box(Modifier.alpha(glass)){
+                                        GlassIconButton(onClick={showRestart=true},size=44.dp){Icon(painterResource(R.drawable.ic_restart),"重启桌面",Modifier.size(24.dp),tint=textColor())}
+                                    }
+                                    if(glass<1f) Box(Modifier.size(44.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable{showRestart=true},contentAlignment=Alignment.Center){
+                                        Icon(painterResource(R.drawable.ic_restart),if(glass==0f) "重启桌面" else null,Modifier.size(24.dp),tint=textColor())
+                                    }
+                                }
+                            }
+                        }
+                    } else GlassTopAppBar(title = "详情",
                         isContentScrolled = active.canScrollBackward, expandable = false,
                         progressiveBlur = true, backdrop = backdrop, buttonSize = 44.dp,
                         style = GlassDefaults.style(dark),
@@ -155,29 +191,36 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.2.0"
-private val panelShape = RoundedCornerShape(26.dp)
+private const val VERSION = "1.3.0"
+private val panelShape = SquircleShape(26.dp)
 
 @Composable
-private fun Page(scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).statusBarsPadding().navigationBarsPadding()
-        .padding(start = 20.dp, end = 20.dp, top = 76.dp, bottom = 110.dp),
+private fun foldProgress(scroll:ScrollState):Float {
+    val px=with(androidx.compose.ui.platform.LocalDensity.current){160.dp.toPx()}
+    val x=(scroll.value/px).coerceIn(0f,1f)
+    return x*x*(3-2*x)
+}
+@Composable
+private fun Page(scroll: ScrollState, preview:List<Int>?, content: @Composable ColumnScope.() -> Unit) {
+    val small=androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp<550
+    Column(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).statusBarsPadding().navigationBarsPadding()
+        .padding(start=20.dp,end=20.dp,top=if(preview==null)86.dp else if(small)226.dp else 296.dp,bottom=110.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
-}
-
-@Composable
-private fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    val surface = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White
-    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = surface)) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
 
 @Composable
-private fun textColor(): Color = if (isSystemInDarkTheme()) Color.White else Color(0xFF1B2028)
+internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    val surface = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White
+    Column(Modifier.fillMaxWidth().background(surface, SquircleShape(24.dp)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+}
+
+@Composable
+internal fun textColor(): Color = if (isSystemInDarkTheme()) Color.White else Color(0xFF1B2028)
 
 @Composable
 private fun GroupTitle(text: String) {
@@ -218,25 +261,25 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
     GroupTitle("节奏")
     Panel {
         Control("翻转速度", values[3], 0..200, "%") { update(3, it) }
-        Note("100% 对应上版 200%，最高为上版两倍。")
+        Note("数值越低，翻转越缓。")
         Rule()
         Control("回正起点", values[4], 0..200, "%") { update(4, it) }
         Note("数值越小，越早开始回正。")
         Rule()
         Control("回正时长", values[6], 0..200, "%") { update(6, it) }
-        Note("100% 对应上版 200%，越大回正越慢。")
+        Note("越靠外回正越慢，展开前回正。")
     }
     GroupTitle("实验")
     val cp = ConfigProvider.prefs(androidx.compose.ui.platform.LocalContext.current)
     var corners by remember { mutableStateOf(cp.getBoolean("corners", false)) }
-    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
-        SwitchPreference(title="差速四角", summary="仅限本机已验证系统。重启桌面生效，缺少原生圆角参数时跳过。", checked=corners, onCheckedChange={ corners=it; cp.edit().putBoolean("corners",it).apply() })
+    Column(Modifier.fillMaxWidth().background(if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White, SquircleShape(24.dp))) {
+        SwitchPreference(title="差速四角", summary="此测试版暂时仅预览，桌面圆角由系统控制。", checked=corners, onCheckedChange={ corners=it; cp.edit().putBoolean("corners",it).apply() })
     }
     var pull by remember { mutableStateOf(cp.getBoolean("pull", false)) }
-    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
+    Column(Modifier.fillMaxWidth().background(if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White, SquircleShape(24.dp))) {
         Column(Modifier.fillMaxWidth()) {
             var amount by remember { mutableStateOf(cp.getInt("pullAmount",100).coerceIn(0,200)) }
-            SwitchPreference(title="柔性牵引", summary="独立启用。近角延迟舒展，远角先拉开，透视同步变化。重启桌面生效。",checked=pull,onCheckedChange={pull=it;cp.edit().putBoolean("pull",it).apply()})
+            SwitchPreference(title="柔性牵引", summary="预览可显示曲面弯曲；桌面仅调整透视，重启桌面生效。",checked=pull,onCheckedChange={pull=it;cp.edit().putBoolean("pull",it).apply()})
             androidx.compose.animation.AnimatedVisibility(visible=pull, enter=androidx.compose.animation.expandVertically(), exit=androidx.compose.animation.shrinkVertically()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=18.dp)) {
                     Rule()
@@ -248,7 +291,7 @@ private fun Settings(values: List<Int>, save: (List<Int>) -> Unit, restart: () -
         }
     }
     GroupTitle("图标")
-    Card(Modifier.fillMaxWidth(), cornerRadius = 24.dp, colors = CardDefaults.defaultColors(color = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White)) {
+    Column(Modifier.fillMaxWidth().background(if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color.White, SquircleShape(24.dp))) {
         SwitchPreference(title = "旋转图标层", summary = "图标随卡片一起倾斜。关闭后可能缓解展开时的边缘白线。",
             checked = values[7] == 1, onCheckedChange = { update(7, if (it) 1 else 0) })
     }
@@ -307,6 +350,34 @@ private fun About(openGitHub: () -> Unit, openCoolapk: () -> Unit, backup: () ->
         Action("在 GitHub 查看作者  ↗", Modifier.fillMaxWidth(), click = openGitHub)
         Rule()
         Action("我的酷安主页  ↗", Modifier.fillMaxWidth(), click = openCoolapk)
+    }
+    GroupTitle("动画日志")
+    val cp = ConfigProvider.prefs(androidx.compose.ui.platform.LocalContext.current)
+    var logs by remember { mutableStateOf(cp.getBoolean("logs",false)) }
+    var report by remember { mutableStateOf("") }
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    Panel {
+        SwitchPreference(title="记录动画",summary="重启桌面后生效。记录图标与卡片的角度、弹簧、圆角范围、打断、反向与提交异常。",checked=logs,onCheckedChange={logs=it;cp.edit().putBoolean("logs",it).apply()})
+        Action("读取最近日志（Root）",Modifier.fillMaxWidth()) {
+            report="正在读取…"
+            Thread {
+                val result=runCatching {
+                    val proc=ProcessBuilder("su","-c","logcat -d -t 25000 -v threadtime -s FlexMotionTrace:I FlexCorners:I FlexParent:I | tail -n 900").start()
+                    val data=proc.inputStream.bufferedReader().use{it.readText()}
+                    if(proc.waitFor()!=0) "读取失败，请检查 Root 权限" else data.lines().filter{it.contains("FlexMotionTrace") || it.contains("FlexCorners") || it.contains("FlexParent")}.joinToString("\n").ifBlank{"暂无记录，请开启后重启桌面，再开关应用。"}
+                }.getOrDefault("读取失败")
+                android.os.Handler(android.os.Looper.getMainLooper()).post{report=result}
+            }.start()
+        }
+        if(report.isNotEmpty()) {
+            Action(if(expanded) "收起日志" else "展开日志（${report.lines().size} 行）",Modifier.fillMaxWidth()){expanded=!expanded}
+            if(expanded) Box(Modifier.fillMaxWidth().heightIn(max=420.dp).verticalScroll(rememberScrollState())){Note(report)} else Note(report.lines().takeLast(8).joinToString("\n"))
+            if(report.contains("FlexMotionTrace") || report.contains("FlexCorners") || report.contains("FlexParent")) Action("复制完整记录",Modifier.fillMaxWidth()) {
+                context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("FlexMotion",report))
+                android.widget.Toast.makeText(context,"已复制",android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
     }
     Panel {
         Action("导出备份", Modifier.fillMaxWidth(), click = backup)

@@ -60,12 +60,14 @@ int64_t now(){timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000
 template<class T>T readAt(const void* p,size_t offset){T v;memcpy(&v,(const char*)p+offset,sizeof v);return v;}
 struct Pair {float from,to;};
 #include "radii.hpp"
+static bool safeCorners(const Radii& c,float lo,float hi){return c.ready()&&lo>0.f&&hi<=4096.f&&lo<=hi;}
 struct Vec{uintptr_t vt;float x,y;};struct R{uintptr_t vt;Vec a[4];};static_assert(sizeof(R)==72);
 P (*setter)(P,SP,const R*);uintptr_t rv,vv;
 static std::atomic<int> amplitude{100};
 std::atomic<bool> enabled{false},pullMode{false};
-#define DIAG(...) __android_log_print(ANDROID_LOG_INFO,"FlexCorners",__VA_ARGS__)
-struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;Radii corners{};};
+static bool traceMotion=false;
+#define DIAG(...) if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexCorners",__VA_ARGS__)
+struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;float grid=0;Radii corners{};};
 // ABI pinned below. Walk the tree without constructing an STL object or borrowing any data past the call.
 void iconBasis(P p,Motion& m){
  if(!m.icon)return;
@@ -130,13 +132,16 @@ bool decode(P p,Config cfg,Motion& m){
     float len=fmaxf(hypotf(dx,dy),2.f);
     float w=fmaxf(a[2].to,a[2].from),h=fmaxf(a[3].to,a[3].from);
     len=fmaxf(len,.18f*fminf(w,h));
-    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(.90f,damping,response);if(cfg&percentFlag){
+    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(open?.97f:.90f,damping,response);if(cfg&percentFlag){
  auto ratio=[&](int i){return float((cfg>>(8*i))&255)/100.f;};
  m.iconRot=(cfg>>56)&1;m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
  m.depth=1.25f*fmaxf(w,h)*100.f/fmaxf(.01f,140.f*ratio(1));
- m.stretch=65.f*ratio(2)*.0022f;m.duration=ratio(3);
- m.pivot=fmaxf(.01f,.65f*ratio(4));m.rt=fmaxf(.01f,3.40f*ratio(6));
- }iconBasis(p,m);
+ m.stretch=65.f*ratio(2)*.0022f;m.duration=.5f*ratio(3);
+ m.pivot=fmaxf(.01f,.65f*ratio(4));m.rt=fmaxf(.01f,1.70f*ratio(6));
+ }
+ float gx=fminf(1,2*fabsf(dx)/w),gy=fminf(1,2*fabsf(dy)/h);
+ m.grid=rawDist<2?0:.7f*fmaxf(gx,gy)+.3f*sqrtf(.5f*(gx*gx+gy*gy));
+ iconBasis(p,m);
     if(enabled.load()){
         if(rawDist>=2)m.corners=channels;
         DIAG("id=%d icon=%d open=%d channels=%x valid=%d",readAt<int>(p,72),m.icon,open,channels.mask,m.corners.ready());
@@ -153,13 +158,59 @@ float progress(float time,float damping,float response){
 }
 float envelope(float p){float v=fminf(1,fmaxf(0,p/.90f));float u=4*v*(1-v);return u*u*(2-u*u);}
 float tiltClock(float t,const Motion& m){float at=m.peak*m.pivot;return t<at?t/m.pivot:m.peak+(t-at)/m.rt;}
+// Use the same clock for both layers. Reserve the final part of opening for native motion.
+float innerWeight(float g){
+ float u=fminf(1.f,fmaxf(0.f,(g-.5f)/.35f));
+ return 1.f-u*u*(3.f-2.f*u);
+}
+float gridClock(float t,const Motion& m){
+ if(!m.opening){
+   float rise=fmaxf(m.peak*m.pivot,fminf(.125f,fmaxf(.085f,.52f*m.finish)));
+   return t<rise?m.peak*t/rise:m.peak+(t-rise)/fmaxf(.01f,m.rt);
+ }
+ float start=fminf(m.peak*m.pivot,.60f*m.finish);
+ float speed=fminf(1,m.rt/3.4f);
+ float span=(m.finish-start)*(.04f+.96f*(1.f-(1.f-speed)*(1.f-speed)*(1.f-speed)))*(.92f+.08f*m.grid);
+ float edge=fminf(1.f,fmaxf(0.f,(m.grid-.5f)*2.f));
+ edge=edge*edge*(3.f-2.f*edge);
+ float advance=start*.22f*edge;
+ float deadline=start+span;
+ deadline+=.55f*edge*speed*(m.finish-deadline);
+ float inner=innerWeight(m.grid);
+ deadline+=span*.021f*inner;
+ deadline=fminf(deadline,m.finish);
+ deadline-=(deadline-start)*.012f*m.grid;
+ start-=advance+.06f*start*inner;
+ span=deadline-start;
+ // Keep the first half unchanged; stretch only the remaining return window.
+ float mid=start+.5f*span;
+ if(t>mid){
+   float room=fmaxf(0.f,crossing(.984f,m.damping,m.response)-m.finish);float extra=span*fminf(.065f,room/fmaxf(.00001f,m.finish));
+   float h=deadline-mid+extra;
+   if(t>=deadline+extra)return m.finish;
+   float x=(t-mid)/fmaxf(1e-7f,h);
+   t-=extra*x*x*(2.f-x);
+ }
+ if(t>=deadline)return m.finish;
+ if(t<start)return m.peak*t/fmaxf(.000001f,start);
+ // Normalize the launcher spring displacement over the selected return window.
+ float a=progress(start,m.damping,m.response),b=progress(deadline,m.damping,m.response);
+ float u=b-a>1e-5f?(progress(t,m.damping,m.response)-a)/(b-a):(t-start)/fmaxf(.000001f,span);
+ u=.8f*(t-start)/fmaxf(.000001f,span)+.2f*u;
+ return m.peak+(m.finish-m.peak)*fminf(1.f,fmaxf(0.f,u));
+}
 float turnBase(float,float,const Motion&);
 float turn(float t,float p,const Motion& m){
- if(t<=0||p>=.90f)return 0;
- if(m.duration>1 && t<m.peak){
-    float u=t/m.peak;
-    t=m.peak*(u+(m.duration-1)*u*(1-u));
-    p=progress(t,m.damping,m.response);
+ if(t<=0||t>=m.finish)return 0;
+ float gain=fminf(1.f,2*m.duration);
+ if(!m.opening && t<m.peak){float u=t/m.peak;return gain*u*u*(3-2*u);}
+ if(m.opening && t>=m.peak){
+   float u=(t-m.peak)/fmaxf(.00001f,m.finish-m.peak);
+   // Short soft entry, then monotonically decreasing speed to rest.
+   constexpr float ramp=.18f;
+   if(u<ramp)return gain*(1.f-1.30f*u*u/(ramp*(2.f-.70f*ramp)));
+   float x=(1.f-u)/(1.f-ramp);
+   return gain*2.f*(1.f-ramp)/(2.f-.70f*ramp)*powf(x,1.30f);
  }
  if(m.duration<.5f)return 2*m.duration*turnBase(t,p,m);
  return turnBase(t,p,m);
@@ -181,13 +232,33 @@ float turnBase(float t,float p,const Motion& m){
  return gain;
 }
 struct Pose{float x,y,z,depth;};
+static std::atomic<int64_t> lastClose{0};
+static bool allowRadius(bool opening,int64_t start,int64_t close){return opening&&(!close||start-close>350000000LL);}
 struct Slot {P sc;int layer,id;Motion m;int64_t begin;unsigned rev;bool cancel;int retries; bool inherited;bool reversing;Pose last,from;int64_t seen,blendStart;bool dirty;Radii saved;float lastP;};
+// Only undo our own override, never drive a cancelled transition to its endpoint.
+static float restoreAt(const Slot& s,float u){
+ if(!s.dirty||!s.saved.ready()||s.begin>s.seen)return -1.f;
+ if(s.cancel||s.reversing||!s.m.corners.ready())return s.lastP;
+ return u;
+}
+static bool sameRun(int a,int b){return a>=0&&a==b;}
+static bool competing(const Slot* list,int i){
+ const auto& a=list[i];
+ for(int k=0;k<8;k++)if(k!=i&&list[k].sc&&!list[k].cancel&&list[k].m.icon==a.m.icon&&list[k].m.opening==a.m.opening)return true;
+ return false;
+}
+static float closeFade(float p){float x=fminf(1.f,fmaxf(0.f,(p-.42f)/.40f));return (1-x)*(1-x)*(1+2*x);}
+static bool handoff(const Slot& x,const Slot& y,double dt,float dir){
+ if(sameRun(x.id,y.id))return dt<=(x.m.opening?110:120)&&dir<=.27f;
+ return !x.m.opening&&!y.m.opening&&dt<=80&&dir<.08f&&fabsf(x.m.iw-y.m.iw)<8&&fabsf(x.m.ih-y.m.ih)<8&&fabsf(x.m.grid-y.m.grid)<.035f;
+}
 Slot slots[8];
 pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 std::atomic<ALooper*> loop{nullptr};
 unsigned sequence;
 void submit(P sc,int id,const Motion* m,bool stopping=false){
     ALooper* l=loop.load(); if(!l || !sc)return;
+    if(m&&!m->opening)lastClose.store(now());
     int key=sys.layer(sc); if(key<0)return;
     pthread_mutex_lock(&lock);
     Slot* empty=nullptr;
@@ -204,8 +275,12 @@ void submit(P sc,int id,const Motion* m,bool stopping=false){
             bool keep=s.sc && !s.cancel && s.id==id && m->opening==s.m.opening && s.m.icon==m->icon && (s.inherited||m->icon) && now()-s.begin<350000000;
             if(keep){if(enabled.load()){s.m.corners=m->corners;s.rev=++sequence;}pthread_mutex_unlock(&lock);return;}
             auto stampNow=now();
-            bool bridge=s.last.depth>0 && s.m.icon==m->icon && stampNow-s.seen<65000000 && stampNow>=s.seen;
+            bool bridge=sameRun(s.id,id)&&!s.cancel&&s.last.depth>0 && s.m.icon==m->icon && stampNow-s.seen<65000000 && stampNow>=s.seen;
             s.reversing=bridge && (s.m.opening!=m->opening || s.reversing);s.from=bridge?s.last:Pose{};s.blendStart=bridge?stampNow:0;
+            if(s.sc && (s.cancel || s.id!=id || s.m.opening!=m->opening || s.m.icon!=m->icon)){
+                if(s.dirty)DIAG("discard old radius layer=%d id=%d next=%d",key,s.id,id);
+                s.dirty=false;s.saved={};s.lastP=0;
+            }
             s.inherited=false;
             s.layer=key;s.id=id;s.begin=now();s.cancel=false;s.retries=0;
             Motion next=*m;
@@ -217,9 +292,21 @@ void submit(P sc,int id,const Motion* m,bool stopping=false){
     pthread_mutex_unlock(&lock);ALooper_wake(l);
 }
 float rollFor(float tilt,float x){return tilt*x/fmaxf(.32f,fabsf(x));}
+// Observe requests only. Never retain SurfaceControl or assume a queued change committed.
+static Start linkOriginal=nullptr;
+static bool validEdge(int child,int parent){return child>=0&&child!=parent&&parent>=-1;}
+static P observeLink(P tx,SP child,SP parent){
+ int c=child&&*child?sys.layer(*child):-1;
+ int p=parent&&*parent?sys.layer(*parent):-1;
+ P ret=linkOriginal(tx,child,parent);
+ if(ret==tx&&validEdge(c,p))__android_log_print(ANDROID_LOG_INFO,"FlexParent","queued child=%d parent=%d",c,p);
+ return ret;
+}
 P onStart(P tx,SP sc,SP params){
     P result=original(tx,sc,params);
     if(sc && *sc && params && *params){Motion m{};bool ok=decode(*params,config(),m);
+        if(traceMotion&&ok)__android_log_print(ANDROID_LOG_INFO,"FlexParent","start child=%d id=%d icon=%d open=%d",sys.layer(*sc),readAt<int>(*params,72),int(m.icon),int(m.opening));
+        if(ok&&!m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexSpring","%d %d %d",int(m.opening),int(m.damping*10000+.5f),int(m.response*10000+.5f));
         submit(*sc,readAt<int>(*params,72),ok?&m:nullptr);}
     return result;
 }
@@ -242,23 +329,24 @@ void tick(int64_t stamp){
         for(int i=0;i<8;i++)for(int j=0;j<8;j++){
             auto& x=batch[i];auto& y=batch[j];
             if(!x.sc||!y.sc||x.cancel||y.cancel||!x.m.icon||y.m.icon||mate[i]>=0||mate[j]>=0||x.m.opening!=y.m.opening)continue;
+            if(competing(batch,i)||competing(batch,j))continue;
             double dt=fabs(double(x.begin-y.begin))*1e-6;
             float dir=hypotf(x.m.x-y.m.x,x.m.y-y.m.y);
-            if(dt>(x.m.opening?110:65)||dir>.27f||fabsf(x.m.h-y.m.h)>.15f*y.m.h||fabsf(x.m.w-y.m.w)>.15f*y.m.w)continue;
+            if(!handoff(x,y,dt,dir)||fabsf(x.m.h-y.m.h)>.15f*y.m.h||fabsf(x.m.w-y.m.w)>.15f*y.m.w)continue;
             double score=dt+80*dir+(x.id==y.id && x.id>0?0:20);
             if(score<best){best=score;ii=i;jj=j;}
         }
         if(ii<0)break;
         mate[ii]=jj;mate[jj]=ii;
         Slot& icon=batch[ii];Slot& card=batch[jj];
-        bool iconFirst=icon.begin<=card.begin;
+        bool iconFirst=icon.m.opening&&icon.begin<=card.begin;
         Slot& lead=iconFirst?icon:card;
         Slot& follow=iconFirst?card:icon;
         int dst=iconFirst?jj:ii;
         if(!follow.inherited){
             follow.begin=lead.begin;
             auto &c=follow.m;auto &a=lead.m;
-            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;c.pos=a.pos;c.iconRot=a.iconRot;
+            c.x=a.x;c.y=a.y;c.angle=a.angle;c.roll=a.roll;c.depth=a.depth;c.damping=a.damping;c.response=a.response;c.duration=a.duration;c.pivot=a.pivot;c.rt=a.rt;c.peak=a.peak;c.finish=a.finish;c.stretch=a.stretch;c.pos=a.pos;c.grid=a.grid;c.iconRot=a.iconRot;
             follow.inherited=true;
             pthread_mutex_lock(&lock);
             if(slots[jj].rev==card.rev && slots[ii].rev==icon.rev){slots[dst].m=c;slots[dst].begin=follow.begin;slots[dst].inherited=true;}
@@ -268,6 +356,7 @@ void tick(int64_t stamp){
     for(int i=0;i<8;i++)if(mate[i]>=0){auto &x=batch[i];auto &y=batch[mate[i]];
         if(y.blendStart>x.blendStart){x.blendStart=y.blendStart;x.from=y.from;x.reversing=y.reversing;
         pthread_mutex_lock(&lock);if(slots[i].rev==x.rev){slots[i].blendStart=x.blendStart;slots[i].from=x.from;slots[i].reversing=x.reversing;}pthread_mutex_unlock(&lock);}}
+    const auto closeStamp=lastClose.load();
     bool write[8]={},mod[8]={};float cp[8]={};
     Pose output[8]{};
     P tx=sys.create();int err=-1;
@@ -277,11 +366,12 @@ void tick(int64_t stamp){
         const Slot& anchor=(s.m.icon&&paired)?batch[mate[i]]:s;
         Motion m=anchor.m;int64_t start=anchor.begin;
         float t=fmaxf(0,(stamp-start)*1e-9f),p=progress(t,m.damping,m.response);
-        float tiltTime=tiltClock(t,m);
+        float tiltTime=gridClock(t,m);
         float phase=progress(tiltTime,m.damping,m.response);
-        bool end=s.cancel||phase>=.90f||t>=.75f;ended[i]=end;
+        bool end=s.cancel||tiltTime>=m.finish||(m.opening?p>=.985f:phase>=.90f)||t>=.75f;ended[i]=end;
         float v=end?0:turn(tiltTime,phase,m);
         if(tx){
+            if(m.opening)m.pos*=1.f+.05f*innerWeight(m.grid);
             float a=m.angle*v*m.pos, q=m.opening?p:1.f-p;
             float scale=layerScale(s.m,q);
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
@@ -301,28 +391,42 @@ void tick(int64_t stamp){
                 out.x+=(src.from.x-out.x)*k;out.y+=(src.from.y-out.y)*k;
                 out.z+=(src.from.z-out.z)*k;out.depth+=(src.from.depth-out.depth)*k;
             }
+            if(!m.opening){
+                float fade=closeFade(p);
+                if(s.m.icon&&!paired&&!s.inherited)fade=0;
+                out.x*=fade;out.y*=fade;out.z*=fade;
+            }
             output[i]=out;
-            if(enabled.load()){
+            if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexMotionTrace","%s id=%d layer=%d icon=%d rev=%u reverse=%d blend=%d gain=%.3f phase=%.3f damping=%.3f response=%.3f depth=%.1f ms=%.1f grid=%.2f estimated=%.3f tiltDeg=%.2f rollDeg=%.2f paired=%d end=%d cancel=%d",m.opening?"open":"close",s.id,s.layer,int(s.m.icon),s.rev,int(s.reversing),int(src.blendStart!=0),v,phase,m.damping,m.response,out.depth,t*1000,m.grid,p,hypotf(out.x,out.y)*57.29578f,out.z*57.29578f,int(paired),int(end),int(s.cancel));
+            if(false){ // Diagnostic isolation: leave all radius channels to launcher.
                 const Slot& other=paired?batch[mate[i]]:s;
                 float u=fminf(1,fmaxf(0,p));
-                bool both=paired&&s.id==other.id&&s.id>=0&&s.m.corners.ready()&&other.m.corners.ready()&&!s.reversing&&!other.reversing&&!other.cancel;
+                bool both=allowRadius(m.opening,start,closeStamp)&&paired&&s.id==other.id&&s.id>=0&&s.m.corners.ready()&&other.m.corners.ready()&&!s.reversing&&!other.reversing&&!other.cancel;
                 mod[i]=both&&!end&&u>0&&u<1;
-                write[i]=mod[i]||s.dirty;
+                bool interrupted=s.cancel||other.cancel||s.reversing||other.reversing||s.begin>s.seen;
+                float restore=restoreAt(s,allowRadius(m.opening,start,closeStamp)?u:s.lastP);
+                write[i]=mod[i]||restore>=0.f;
+                if(traceMotion)DIAG("layer=%d id=%d valid=%d dirty=%d interrupted=%d mod=%d write=%d pull=%d",s.layer,s.id,int(s.m.corners.ready()),int(s.dirty),int(interrupted),int(mod[i]),int(write[i]),int(pull));
                 if(write[i]){
-                    bool replaced=s.dirty&&s.begin>s.seen;
                     auto& c=mod[i]?s.m.corners:s.saved;
-                    cp[i]=replaced&&!mod[i]?s.lastP:end&&!s.cancel&&!other.cancel?1.f:u;
+                    cp[i]=mod[i]?u:restore;
+                    float minR=4096.f,maxR=0;
                     R r{rv,{}};
                     for(int j=0;j<8;j++){
                         auto& a=r.a[j/2];a.vt=vv;
                         float radius=c.value(j,cp[i],m.opening,m.x,m.y,mod[i]&&!pull);
+                        if(!mod[i] && !(radius>0.f))radius=c.value(j,s.lastP,m.opening,m.x,m.y,false);
                         if(pull&&mod[i])radius=corner::pull(radius,j,m.x,m.y,m.opening?cp[i]:1-cp[i],amplitude.load()*.01f);
+                        minR=fminf(minR,radius);maxR=fmaxf(maxR,radius);
                         (j%2?a.y:a.x)=fminf(4096.f,radius);
                     }
-                    setter(tx,&s.sc,&r);
+                    if(safeCorners(c,minR,maxR))setter(tx,&s.sc,&r);
+                    else {write[i]=mod[i]=false;}
+                    DIAG("layer=%d minR=%.2f maxR=%.2f submitted=%d",s.layer,minR,maxR,int(write[i]));
                 }
             }
-            if(m.iconRot){
+            if(m.iconRot && (end||fabsf(out.x)+fabsf(out.y)+fabsf(out.z)<=1e-5f) && (fabsf(s.last.x)+fabsf(s.last.y)+fabsf(s.last.z)>1e-5f)){sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);}
+            else if(m.iconRot){
                 // 开启：完全等同 v1.1.27——零旋转不提交，无收尾清零
                 if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
                     sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
@@ -339,16 +443,17 @@ void tick(int64_t stamp){
         bool fresh=true;pthread_mutex_lock(&lock);
         for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].rev!=batch[i].rev)fresh=false;
         pthread_mutex_unlock(&lock);
-        if(!fresh){sys.destroy(tx);return;}
-        err=sys.apply(tx,false,false);sys.destroy(tx);
+        if(!fresh||closeStamp!=lastClose.load()){DIAG("skip stale transaction");sys.destroy(tx);return;}
+        err=sys.apply(tx,false,false);if(err)DIAG("apply error=%d",int(err));sys.destroy(tx);
         if(!err){pthread_mutex_lock(&lock);
             for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].sc==batch[i].sc&&batch[i].sc){
                 auto& slot=slots[i];
+                if(slot.rev!=batch[i].rev)continue;
                 if(write[i]){
                     if(slot.dirty!=mod[i])DIAG("layer=%d mod=%d progress=%f",slot.layer,mod[i],cp[i]);
-                    slot.dirty=mod[i];slot.saved=batch[i].m.corners;slot.lastP=cp[i];
+                    slot.dirty=mod[i];slot.saved=mod[i]?batch[i].m.corners:Radii{};slot.lastP=mod[i]?cp[i]:0.f;
                 }
-                if(slot.rev!=batch[i].rev)continue;
+                
                 slots[i].last=output[i];slots[i].seen=now();}
             pthread_mutex_unlock(&lock);}
     }
@@ -440,9 +545,19 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
     bool abi=rv&&vv&&setter&&!st&&!ad;rv+=16;vv+=16;
     char soft[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.pull",soft);
     char level[PROP_VALUE_MAX]={};if(__system_property_get("debug.flexmotion.pull_amt",level)>0)amplitude.store(bound(atoi(level),0,200));
+    char dbg[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.logs",dbg);traceMotion=dbg[0]=='1';
+    if(traceMotion&&!st&&!ad){
+      P link=guiSym("_ZN7android21SurfaceComposerClient11Transaction8reparentERKNS_2spINS_14SurfaceControlEEES6_",b);
+      int status=link?api->hook(link,(P)observeLink,(P*)&linkOriginal):-1;
+      __android_log_print(ANDROID_LOG_INFO,"FlexParent","observer=%d",status);
+    }
     DIAG("pull amount=%d",amplitude.load());
     pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("build=8c0bc2c8ceb863e5cfd5835afba1f1ab abi=%d enabled=%d",abi,enabled.load());
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;
+}
+extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Demo_sample(JNIEnv* e,jobject,jfloat t,jboolean open,jfloat grid,jintArray cfg,jfloatArray result){
+ jint v[15];e->GetIntArrayRegion(cfg,0,15,v);Motion m{};m.opening=open;m.grid=grid;int j=open?11:13;m.damping=v[j]*.0001f;m.response=v[j+1]*.0001f;m.pivot=fmaxf(.01f,.0065f*v[4]);m.rt=fmaxf(.01f,.017f*v[6]);m.duration=.005f*v[3];m.peak=crossing(.45f,m.damping,m.response);m.finish=crossing(open?.97f:.90f,m.damping,m.response);
+ float p=progress(t,m.damping,m.response),u=gridClock(t,m),q=progress(u,m.damping,m.response),g=turn(u,q,m);float f[3]={open?p:1-p,g*(.35f+.65f*grid)*(open?1+.05f*innerWeight(grid):1),q};e->SetFloatArrayRegion(result,0,3,f);
 }

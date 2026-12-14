@@ -3,12 +3,16 @@
 #include <stdio.h>
 #include <assert.h>
 int main(){
+ for(float z:{.3f,.8f,1.f,1.3f})for(float pivot:{.01f,.221f,.65f,1.3f})for(float rt:{.01f,1.7f,2.125f,3.4f}){
+ Motion a{};a.opening=true;a.peak=crossing(.45f,z,.4f);a.finish=crossing(.9f,z,.4f);a.pivot=pivot;a.rt=rt;float last=0;
+ for(int i=0;i<=10;i++){a.grid=i*.1f;float lo=0,hi=a.finish;for(int k=0;k<24;k++){float t=(lo+hi)/2;if(gridClock(t,a)<a.finish)lo=t;else hi=t;}assert(hi>last&&hi<=a.finish&&progress(hi,z,.4f)<.901f);last=hi;if(z==.8f&&pivot==.221f&&rt==2.125f&&i%5==0)printf("grid %.1f %.2f ms\n",a.grid,hi*1000);}}
+ puts("grid PASS");
     P h=dlopen("./libflex.so",RTLD_NOW);if(!h){puts(dlerror());return 1;}
     assert(dlsym(h,"native_init")&&dlsym(h,"Java_cn_ultraelysia_flexmotion_Entry_setConfig"));
     auto b=resolve();assert(b);P tx=sys.create();assert(tx);sys.destroy(tx);
     printf("Android load, GUI build ID, transaction lifetime OK; vsync=%d\n",!!sys.post);
     assert(parse("30,10,120")==pack(20,85,100));assert(parse("1,2,x")==pack(15,100,0));
-    Java_cn_ultraelysia_flexmotion_Entry_setConfig(nullptr,nullptr,-1,170,42,75,90,0,150,0);assert(config()==pct(0,170,42,75,90,0,150));
+    Java_cn_ultraelysia_flexmotion_Entry_setConfig(nullptr,nullptr,-1,170,42,75,90,0,150,0);assert(config()==pct(0,170,42,75,90,0,150,0));
     struct Node{P left,right,parent;long flags;char name[24];P prop;} nodes[4]={};
     struct Params{long header[2];P begin,root;size_t count;long unused[3];int type,pad,id;} p={{},nodes,nodes,4,{},2,0,123};
     float props[4][10]={};const char* keys[]={"centerX","centerY","width","height"};
@@ -71,7 +75,7 @@ puts("independent axes PASS");
     puts("synchronized roll and tilt PASS");
     static float r0=0;
     sys.rotate=[](P t,SP,float x,float,float z,float,float,float,float,float,float,float){if(!calls){first=x;r0=z;}else {assert(first==x);assert(r0==z);}calls++;return t;};
-    Motion icon=m;icon.icon=true;submit(&p,10,&m);submit(nodes,11,&icon);tick(now()+100000000);assert(count==0);count=0;assert(commits==1&&calls==2&&first!=0);calls=0;tick(now()+900000000);assert(!refs);assert(count==0);sys.stretch=nullptr;puts("legacy stretch disabled, reset, paired angles and single commit OK");
+    m.iconRot=true;Motion icon=m;icon.icon=true;submit(&p,10,&m);submit(nodes,11,&icon);tick(now()+100000000);assert(count==0);count=0;assert(commits==1&&calls==2&&first!=0);calls=0;tick(now()+900000000);assert(!refs);assert(count==0);sys.stretch=nullptr;puts("legacy stretch disabled, reset, paired angles and single commit OK");
     calls=0;submit(nodes,21,&icon);int64_t base=now();
     for(auto& s:slots)if(s.sc)s.begin=base-50000000;
     tick(base);assert(calls==1&&first!=0&&r0!=0);

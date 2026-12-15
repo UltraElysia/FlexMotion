@@ -4,6 +4,11 @@
 
 ## 更新日志
 
+### v1.3.1
+
+- **放宽机型限制**：去掉 `libgui.so` 的 GNU Build ID 严格校验，改为按 `libgui.so` 名称定位、按符号名解析动画函数；导出符号齐全的同代系统机型也能生效，符号缺失时模块照旧自动不生效，不会乱改。
+- 移除日志里写死的 Build ID 说明，初始化失败时仍会输出 `disabled: libgui symbols unavailable` 或 `disabled: GUI ABI or start hook unavailable`。
+
 ### v1.3.0
 
 自上一个公开版本 v1.2.0 以来的一系列测试改动（原 1.2.6–1.2.53）全部合并进这一版，主要是新预览窗口、滚动折叠、连续曲率圆角，以及桌面动画节奏和打断处理的重做。
@@ -38,7 +43,7 @@
 - 版本号采用语义编码：`versionCode = major×10000 + minor×100 + patch`（1.3.0 → 10300）。
 
 #### 兼容性
-- 仅在校验通过的 `libgui.so`（GNU Build ID `8c0bc2c8ceb863e5cfd5835afba1f1ab`）上生效，其他系统版本不会启用模块。
+- 按 `libgui.so` 的导出符号名解析动画函数，不再校验 Build ID；符号对不上的系统版本会自动不生效，不会强行改写系统。
 - 在 LSPosed 中仅勾选系统桌面，重启桌面生效；出现异常时停用模块并重启桌面即可恢复。
 
 ## 功能
@@ -102,7 +107,7 @@
 
 ## 安装与兼容性
 
-面向 ARM64、Android 17 / HyperOS 4。系统函数改为校验 `libgui.so` 的 GNU Build ID（`8c0bc2c8ceb863e5cfd5835afba1f1ab`）后按导出符号名解析，目前只在该构建上生效，其他系统版本模块会自动不生效，不会强行改写系统。
+面向 ARM64、Android 17 / HyperOS 4。系统函数按 `libgui.so` 的导出符号名解析，不再校验 Build ID；符号对不上时模块会自动不生效，不会强行改写系统。
 
 安装签名 APK，在 LSPosed 中仅选择系统桌面，重启桌面。如遇异常，停用模块并重启桌面即可恢复。
 

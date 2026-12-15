@@ -494,14 +494,7 @@ P run(P){
 int findGui(dl_phdr_info* info,size_t,P out){
     const char* name=info->dlpi_name;if(!name)return 0;
     const char* base=strrchr(name,'/');if(strcmp(base?base+1:name,"libgui.so"))return 0;
-    uintptr_t addr=info->dlpi_addr;
-    constexpr unsigned char id[]={0x8c,0x0b,0xc2,0xc8,0xce,0xb8,0x63,0xe5,0xcf,0xd5,0x83,0x5a,0xfb,0xa1,0xf1,0xab};
-    for(int i=0;i<info->dlpi_phnum;i++){
-        auto& h=info->dlpi_phdr[i];
-        if(h.p_type==PT_NOTE && h.p_vaddr<=0x358 && h.p_vaddr+h.p_memsz>=0x368 && readAt<unsigned>( (P)addr,0x348)==4 && readAt<unsigned>((P)addr,0x34c)==16 && readAt<unsigned>((P)addr,0x350)==3 && !memcmp((P)(addr+0x354),"GNU",4) && !memcmp((P)(addr+0x358),id,16)){
-            *static_cast<uintptr_t*>(out)=addr;return 1;
-        }
-    }return 0;
+    *static_cast<uintptr_t*>(out)=info->dlpi_addr;return 1;
 }
 static P guiSym(const char* name,uintptr_t b){
  static P h=nullptr;if(!h)h=dlopen("libgui.so",RTLD_NOLOAD|RTLD_NOW);
@@ -530,7 +523,7 @@ extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig
 extern "C" JNIEXPORT Callback native_init(const API* api){
     if(!api||!api->hook||strcmp(getprogname(),"com.miui.home")||once.test_and_set())return loaded;
     uintptr_t b=resolve();
-    if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui build ID mismatch or symbols unavailable");return loaded; }
+    if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui symbols unavailable");return loaded; }
     P pStart=guiSym("_ZN7android21SurfaceComposerClient11Transaction16startSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
     P pStop =guiSym("_ZN7android21SurfaceComposerClient11Transaction15stopSFAnimationERKNS_2spINS_14SurfaceControlEEEi",b);
     P pAdj  =guiSym("_ZN7android21SurfaceComposerClient11Transaction17adjustSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
@@ -552,7 +545,7 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
       __android_log_print(ANDROID_LOG_INFO,"FlexParent","observer=%d",status);
     }
     DIAG("pull amount=%d",amplitude.load());
-    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("build=8c0bc2c8ceb863e5cfd5835afba1f1ab abi=%d enabled=%d",abi,enabled.load());
+    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("abi=%d enabled=%d",abi,enabled.load());
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;

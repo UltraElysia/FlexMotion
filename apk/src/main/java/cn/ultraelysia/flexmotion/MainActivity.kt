@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val VERSION = "1.3.0"
+private const val VERSION = "1.3.1"
 private val panelShape = SquircleShape(26.dp)
 
 @Composable

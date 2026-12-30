@@ -10,6 +10,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <atomic>
 
 namespace {
@@ -25,10 +27,26 @@ struct System {
     P (*create)(); void (*destroy)(P); void (*retain)(P); void (*release)(P);
     P (*rotate)(P,SP,float,float,float,float,float,float,float,float,float,float);
     P (*stretch)(P,SP,const Stretch*);
-    int (*apply)(P,bool,bool); int (*layer)(P);
+    int (*apply)(P,bool,bool); int (*layer)(P); void (*hide)(P,SP);
     P (*choreo)(); void (*post)(P,void(*)(int64_t,P),P);
+    P (*matrix)(P,SP,float,float,float,float); void (*setPos)(P,SP,float,float); void (*show)(P,SP); void (*setLayer)(P,SP,int);
 } sys;
 Start original,adjust; Stop stop;
+struct SpRet{void* v[4];};
+using GetDefault=SpRet(*)();
+using MirrorSf=SpRet(*)(void*,void*,void*,void*);
+using GetParenting=SpRet(*)(void*);
+GetParenting getParenting=nullptr;
+using CtorEv=void(*)(void*);
+using StrCtor=void(*)(void*,const char*);
+using CreateChecked=int(*)(void*,void*,unsigned,unsigned,int,void**,int,void*,void*,unsigned*);
+CtorEv layerMetaCtor=nullptr; StrCtor string8Ctor=nullptr; CreateChecked createChecked=nullptr;
+static void* containerSp[2]={nullptr,nullptr};
+GetDefault getDef=nullptr; MirrorSf mirrorSf=nullptr;
+static bool bendTest=false; struct Strips { P sc[16];int n,frames;unsigned rev;float peak,delta;};
+static Strips strips[8]{};
+static P (*stripAlpha)(P,SP,float);
+static P (*cropStrip)(P,SP,const int*);
 using Config=unsigned long long;
 std::atomic<Config> setting{0};
 constexpr int bound(int x,int a,int b){return x<a?a:x>b?b:x;}
@@ -57,6 +75,12 @@ Config config(){
     char text[PROP_VALUE_MAX]={}; __system_property_get("debug.flexmotion.config",text);return text[0]=='P'?parse(text):pct(100,100,100,100,100,100,100);
 }
 int64_t now(){timespec t; clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1000000000LL+t.tv_nsec;}
+static void flog(const char* fmt,...){
+    FILE* f=fopen("/data/user/0/com.miui.home/files/flexbend.log","a");if(!f)return;
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+    fprintf(f,"[%ld.%03ld] ",(long)ts.tv_sec,(long)(ts.tv_nsec/1000000));
+    va_list ap;va_start(ap,fmt);vfprintf(f,fmt,ap);va_end(ap);fputs("\n",f);fclose(f);
+}
 template<class T>T readAt(const void* p,size_t offset){T v;memcpy(&v,(const char*)p+offset,sizeof v);return v;}
 struct Pair {float from,to;};
 #include "radii.hpp"
@@ -67,7 +91,7 @@ static std::atomic<int> amplitude{100};
 std::atomic<bool> enabled{false},pullMode{false};
 static bool traceMotion=false;
 #define DIAG(...) if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexCorners",__VA_ARGS__)
-struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;float grid=0;Radii corners{};};
+struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;float grid=0;Radii corners{};float cx0,cx1,cy0,cy1,gw0,gw1,gh0,gh1;float wd=0,wr=0,hd=0,hr=0;};
 // ABI pinned below. Walk the tree without constructing an STL object or borrowing any data past the call.
 void iconBasis(P p,Motion& m){
  if(!m.icon)return;
@@ -93,7 +117,7 @@ bool decode(P p,Config cfg,Motion& m){
     if(!p || (readAt<int>(p,64)!=2 && readAt<int>(p,64)!=1) || !(cfg&0xff0000ff00ffULL))return false;
     size_t n=readAt<size_t>(p,32); if(n<4||n>96)return false;
     P todo[16],node=readAt<P>(p,24);int top=0,mask=0;
-    Radii channels{};Pair a[4]={};float damping=0,response=0;
+    Radii channels{};Pair a[4]={};float axisD[2]={},axisR[2]={};float damping=0,response=0;
     const char* keys[]={"centerX","centerY","width","height"};
     while(node || top){
         if(!node){node=todo[--top];continue;}
@@ -116,7 +140,7 @@ bool decode(P p,Config cfg,Motion& m){
                 if(fminf(a[i].from,a[i].to)<1)return false;
                 float d=readAt<float>(prop,32),r=readAt<float>(prop,36);
                 if(!(d>=.1f&&d<=3&&r>=.05f&&r<=3))return false;
-                damping+=d*.5f;response+=r*.5f;
+                axisD[i-2]=d;axisR[i-2]=r;damping+=d*.5f;response+=r*.5f;
             }
         }
         P right=readAt<P>(node,8);if(right)todo[top++]=right;
@@ -132,7 +156,7 @@ bool decode(P p,Config cfg,Motion& m){
     float len=fmaxf(hypotf(dx,dy),2.f);
     float w=fmaxf(a[2].to,a[2].from),h=fmaxf(a[3].to,a[3].from);
     len=fmaxf(len,.18f*fminf(w,h));
-    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(open?.97f:.90f,damping,response);if(cfg&percentFlag){
+    m={dx/len,dy/len,w,h,damping,response,(cfg&255)*.01745329252f,(1.25f*fmaxf(w,h)*100.f/float((cfg>>8)&255)),((cfg>>16)&255)*.0022f,open,readAt<int>(p,64)==1,fminf(a[2].from,a[2].to),fminf(a[3].from,a[3].to)};m.cx0=a[0].from;m.cx1=a[0].to;m.cy0=a[1].from;m.cy1=a[1].to;m.gw0=a[2].from;m.gw1=a[2].to;m.gh0=a[3].from;m.gh1=a[3].to;m.rt=((cfg>>48)&255)*.01f;m.roll=((cfg>>40)&255)*.01745329252f;m.pos=fminf(1.f,rawDist/fmaxf(1.f,.5f*hypotf(w,h)))*.65f+.35f;m.pivot=((cfg>>32)&255)*.01f;m.duration=((cfg>>24)&255)*.01f;m.peak=crossing(.45f,damping,response);m.finish=crossing(open?.97f:.90f,damping,response);if(cfg&percentFlag){
  auto ratio=[&](int i){return float((cfg>>(8*i))&255)/100.f;};
  m.iconRot=(cfg>>56)&1;m.angle=15.f*ratio(0)*.01745329252f;m.roll=3.f*ratio(5)*.01745329252f;
  m.depth=1.25f*fmaxf(w,h)*100.f/fmaxf(.01f,140.f*ratio(1));
@@ -141,6 +165,7 @@ bool decode(P p,Config cfg,Motion& m){
  }
  float gx=fminf(1,2*fabsf(dx)/w),gy=fminf(1,2*fabsf(dy)/h);
  m.grid=rawDist<2?0:.7f*fmaxf(gx,gy)+.3f*sqrtf(.5f*(gx*gx+gy*gy));
+ m.wd=axisD[0];m.wr=axisR[0];m.hd=axisD[1];m.hr=axisR[1];
  iconBasis(p,m);
     if(enabled.load()){
         if(rawDist>=2)m.corners=channels;
@@ -169,35 +194,18 @@ float gridClock(float t,const Motion& m){
    return t<rise?m.peak*t/rise:m.peak+(t-rise)/fmaxf(.01f,m.rt);
  }
  float start=fminf(m.peak*m.pivot,.60f*m.finish);
- float speed=fminf(1,m.rt/3.4f);
- float span=(m.finish-start)*(.04f+.96f*(1.f-(1.f-speed)*(1.f-speed)*(1.f-speed)))*(.92f+.08f*m.grid);
  float edge=fminf(1.f,fmaxf(0.f,(m.grid-.5f)*2.f));
  edge=edge*edge*(3.f-2.f*edge);
- float advance=start*.22f*edge;
- float deadline=start+span;
- deadline+=.55f*edge*speed*(m.finish-deadline);
- float inner=innerWeight(m.grid);
- deadline+=span*.021f*inner;
- deadline=fminf(deadline,m.finish);
- deadline-=(deadline-start)*.012f*m.grid;
- start-=advance+.06f*start*inner;
- span=deadline-start;
- // Keep the first half unchanged; stretch only the remaining return window.
- float mid=start+.5f*span;
- if(t>mid){
-   float room=fmaxf(0.f,crossing(.984f,m.damping,m.response)-m.finish);float extra=span*fminf(.065f,room/fmaxf(.00001f,m.finish));
-   float h=deadline-mid+extra;
-   if(t>=deadline+extra)return m.finish;
-   float x=(t-mid)/fmaxf(1e-7f,h);
-   t-=extra*x*x*(2.f-x);
- }
- if(t>=deadline)return m.finish;
+ start-=start*.22f*edge+.06f*start*innerWeight(m.grid);
  if(t<start)return m.peak*t/fmaxf(.000001f,start);
- // Normalize the launcher spring displacement over the selected return window.
- float a=progress(start,m.damping,m.response),b=progress(deadline,m.damping,m.response);
- float u=b-a>1e-5f?(progress(t,m.damping,m.response)-a)/(b-a):(t-start)/fmaxf(.000001f,span);
- u=.8f*(t-start)/fmaxf(.000001f,span)+.2f*u;
- return m.peak+(m.finish-m.peak)*fminf(1.f,fmaxf(0.f,u));
+ // Keep the original rise. Tail follows the remaining spring displacement.
+ float a=progress(start,m.damping,m.response);
+ float rem=fminf(1.f,fmaxf(0.f,(1.f-progress(t,m.damping,m.response))/fmaxf(.00001f,1.f-a)));
+ float exponent=fminf(1.f,fmaxf(.4f,1.f/(.7f+.48f*m.rt)));
+ float tail=fminf(1.f,fmaxf(0.f,(.35f-rem)/.30f));
+ tail=tail*tail*(3.f-2.f*tail);
+ float u=1.f-powf(rem,exponent+.18f*tail);
+ return m.peak+(m.finish-m.peak)*u;
 }
 float turnBase(float,float,const Motion&);
 float turn(float t,float p,const Motion& m){
@@ -206,11 +214,8 @@ float turn(float t,float p,const Motion& m){
  if(!m.opening && t<m.peak){float u=t/m.peak;return gain*u*u*(3-2*u);}
  if(m.opening && t>=m.peak){
    float u=(t-m.peak)/fmaxf(.00001f,m.finish-m.peak);
-   // Short soft entry, then monotonically decreasing speed to rest.
-   constexpr float ramp=.18f;
-   if(u<ramp)return gain*(1.f-1.30f*u*u/(ramp*(2.f-.70f*ramp)));
-   float x=(1.f-u)/(1.f-ramp);
-   return gain*2.f*(1.f-ramp)/(2.f-.70f*ramp)*powf(x,1.30f);
+   // Spring displacement drives return; zero slope at peak.
+   return gain*fmaxf(0.f,1.f-u*u);
  }
  if(m.duration<.5f)return 2*m.duration*turnBase(t,p,m);
  return turnBase(t,p,m);
@@ -295,11 +300,42 @@ float rollFor(float tilt,float x){return tilt*x/fmaxf(.32f,fabsf(x));}
 // Observe requests only. Never retain SurfaceControl or assume a queued change committed.
 static Start linkOriginal=nullptr;
 static bool validEdge(int child,int parent){return child>=0&&child!=parent&&parent>=-1;}
+// Retained animation-parent handles keyed by child layer id. Captured from launcher reparent requests.
+struct ParentRef { int child=-1,parent=-1; P sc=nullptr; unsigned stamp=0; };
+static ParentRef parentRefs[16];
+static void setParent(int child,int parent,P sc){
+ pthread_mutex_lock(&lock);
+ ParentRef* slot=nullptr;ParentRef* oldest=&parentRefs[0];
+ for(auto& e:parentRefs){
+  if(e.child==child){slot=&e;break;}
+  if(!e.sc && !slot)slot=&e;
+  if(e.sc && e.stamp<oldest->stamp)oldest=&e;
+ }
+ if(!slot)slot=oldest;
+ if(slot->sc){sys.release(slot->sc);slot->sc=nullptr;}
+ slot->child=child;slot->parent=parent;slot->stamp=++sequence;
+ if(sc){sys.retain(sc);slot->sc=sc;}
+ pthread_mutex_unlock(&lock);
+}
+static P getParent(int child){
+ P out=nullptr;pthread_mutex_lock(&lock);
+ for(auto& e:parentRefs)if(e.child==child&&e.sc){out=e.sc;break;}
+ pthread_mutex_unlock(&lock);return out;
+}
+static void clearParent(int child){
+ pthread_mutex_lock(&lock);
+ for(auto& e:parentRefs)if(e.child==child){if(e.sc){sys.release(e.sc);e.sc=nullptr;}e.child=-1;e.parent=-1;break;}
+ pthread_mutex_unlock(&lock);
+}
 static P observeLink(P tx,SP child,SP parent){
  int c=child&&*child?sys.layer(*child):-1;
  int p=parent&&*parent?sys.layer(*parent):-1;
  P ret=linkOriginal(tx,child,parent);
- if(ret==tx&&validEdge(c,p))__android_log_print(ANDROID_LOG_INFO,"FlexParent","queued child=%d parent=%d",c,p);
+ if(ret==tx&&validEdge(c,p)){
+  if(p>=0){P raw=*parent;setParent(c,p,raw);DIAG("held parent child=%d parent=%d ptr=%p",c,p,raw);}
+  else clearParent(c);
+  __android_log_print(ANDROID_LOG_INFO,"FlexParent","queued child=%d parent=%d",c,p);
+ }
  return ret;
 }
 P onStart(P tx,SP sc,SP params){
@@ -319,6 +355,28 @@ P onAdjust(P tx,SP sc,SP params){
     return result;
 }
 P onStop(P tx,SP sc,int id){P result=stop(tx,sc,id);if(sc)submit(*sc,id,nullptr,true);return result;}
+struct LiveBox {int id;int64_t at;float x,y,w,h;};
+static LiveBox boxes[16]{};
+static pthread_mutex_t liveLock=PTHREAD_MUTEX_INITIALIZER;
+static void (*homeOrig)(P,P,int);
+static void inspectHome(P self,P params,int id){
+ if(params&&id>=0){
+  float f[8];memcpy(f,(char*)params+8,sizeof f);
+  LiveBox v{id,now(),f[0],f[2],f[4],f[6]};
+  if(v.w>=20&&v.w<=1202&&v.h>=20&&v.h<=2610&&v.x>=0&&v.x<=1200&&v.y>=0&&v.y<=2608){
+   pthread_mutex_lock(&liveLock);auto& dst=boxes[id%16];if(v.at>dst.at)dst=v;pthread_mutex_unlock(&liveLock);
+  }
+ }
+ homeOrig(self,params,id);
+}
+static void retireStrips(Strips& g){
+    if(!g.n)return;
+    P t=sys.create(),nil=nullptr;int rc=-1;
+    if(t){for(int j=0;j<g.n;j++){sys.hide(t,&g.sc[j]);linkOriginal(t,&g.sc[j],&nil);}rc=sys.apply(t,false,false);sys.destroy(t);}
+    DIAG("strips retire=%d frames=%d rc=%d",g.n,g.frames,rc);
+    for(int j=0;j<g.n;j++)sys.release(g.sc[j]);
+    g={};
+}
 // Single writer. Hooks never wait for Binder. Only this thread releases retained controls.
 void tick(int64_t stamp){
     Slot batch[8];bool ended[8]={};
@@ -361,25 +419,143 @@ void tick(int64_t stamp){
     Pose output[8]{};
     P tx=sys.create();int err=-1;
     for(int i=0;i<8;i++){
-        Slot& s=batch[i]; if(!s.sc)continue;
+        Slot& s=batch[i]; if(!s.sc){retireStrips(strips[i]);continue;}
         bool paired=mate[i]>=0;
         const Slot& anchor=(s.m.icon&&paired)?batch[mate[i]]:s;
         Motion m=anchor.m;int64_t start=anchor.begin;
         float t=fmaxf(0,(stamp-start)*1e-9f),p=progress(t,m.damping,m.response);
         float tiltTime=gridClock(t,m);
         float phase=progress(tiltTime,m.damping,m.response);
-        bool end=s.cancel||tiltTime>=m.finish||(m.opening?p>=.985f:phase>=.90f)||t>=.75f;ended[i]=end;
+        bool end=s.cancel||(!m.opening&&(tiltTime>=m.finish||phase>=.90f))||t>=.75f;ended[i]=end;
+        static SpRet cached{};
+        auto& g=strips[i];
+        LiveBox live{};
+        if(bendTest&&paired&&!m.opening&&!s.m.icon&&s.id>=0&&!end&&!s.reversing){
+            pthread_mutex_lock(&liveLock);live=boxes[s.id%16];pthread_mutex_unlock(&liveLock);
+        }
+        bool ready=live.at>0&&live.id==s.id&&live.at>=start&&now()-live.at<25000000LL;
+        static unsigned blocked[8]{};
+        if(g.n && !ready && g.rev==s.rev)blocked[i]=s.rev;
+        if(g.n && (!ready||g.rev!=s.rev||s.m.icon)) retireStrips(g);
+        if(ready&&blocked[i]!=s.rev&&tx&&!end&&!s.reversing&&m.w>300&&m.w<=1202&&m.h>m.w&&m.h<=2610&&bendTest&&paired&&!s.m.icon&&getDef&&mirrorSf&&linkOriginal&&stripAlpha&&cropStrip&&sys.matrix&&sys.setLayer&&sys.setPos&&sys.show&&sys.hide&&!g.n){
+            if(!cached.v[0])cached=getDef();
+            P client=cached.v[0];
+            if(client&&!containerSp[0]&&layerMetaCtor&&string8Ctor&&createChecked){
+                alignas(16) unsigned char md[256]={0};layerMetaCtor(md);
+                alignas(16) unsigned char s8[64]={0};string8Ctor(s8,"flexbend");
+                void* outsp[2]={nullptr,nullptr};void* parentSp=nullptr;unsigned hint=0;
+                int rc=createChecked(client,s8,1200,2608,1,outsp,0,&parentSp,md,&hint);
+                if(!rc&&outsp[0]){containerSp[0]=outsp[0];DIAG("container rc=%d layer=%d hint=%u",rc,sys.layer(containerSp[0]),hint);}
+                else DIAG("container fail rc=%d out=%p",rc,outsp[0]);
+            }
+            if(client&&containerSp[0]){
+                g.rev=s.rev;auto before=now();
+                for(int j=0;j<16;j++){
+                    P sc=mirrorSf(client,s.sc,nullptr,nullptr).v[0];
+                    if(!sc)break;
+                    g.sc[g.n++]=sc;
+                }
+                DIAG("strips created=%d us=%lld src=%d wh=%.1f,%.1f",g.n,(long long)((now()-before)/1000),s.layer,m.w,m.h);
+                if(g.n!=16){retireStrips(g);bendTest=false;}
+            }
+        }
+        if(tx&&g.n==16&&!end){
+            P root=containerSp[0];
+            if(!g.frames){sys.show(tx,&root);sys.setLayer(tx,&root,100);}
+
+            float z=fmaxf(live.w/1200.f,live.h/2608.f);
+            float cx=live.x,cy=live.y;
+            float visibleH=live.h/z;
+            if(!g.frames){static unsigned reports=0;if(reports++<12)__android_log_print(ANDROID_LOG_INFO,"FlexCoords","matched open=%d id=%d ageUs=%lld",int(m.opening),s.id,(long long)((now()-live.at)/1000));}
+            visibleH=fminf(2608.f,fmaxf(16.f,visibleH));
+            auto smooth=[](float a,float b,float x){float v=fminf(1.f,fmaxf(0.f,(x-a)/(b-a)));return v*v*(3.f-2.f*v);};
+            // Use actual card size, not a synthetic spring, for handoff.
+            float size=fminf(1.f,fmaxf(0.f,(live.w-m.iw)/fmaxf(1.f,m.w-m.iw)));
+            // Width drives only the envelope. Never reposition or retime the source.
+            float travel=m.opening?size:1.f-size;
+            g.peak=fmaxf(g.peak,travel);
+            float r=g.peak;
+            float fade=m.opening?smooth(.25f,.55f,r)*(1-smooth(.90f,.975f,r)):
+                                 smooth(.02f,.15f,r)*(1-smooth(.42f,.79f,r));
+            float shape=m.opening?smooth(.42f,.70f,r)*(1-smooth(.74f,.92f,r)):
+                                  smooth(.10f,.33f,r)*(1-smooth(.42f,.71f,r));
+            float target=fminf(76.f,120*z)*shape;
+            // Limit opening jumps without filtering the actual card coordinates.
+            g.delta=m.opening?g.delta+fminf(9.f,fmaxf(-9.f,target-g.delta)):target;
+            float amp=(m.x<0?-1.f:1.f)*g.delta;
+            if(g.frames%3==0){static unsigned checks=0;if(checks++<160)__android_log_print(ANDROID_LOG_INFO,"FlexCoords","1422 open=%d f=%d size=%.3f alpha=%.3f amp=%.1f",int(m.opening),g.frames,size,fade,amp);}
+            if(g.frames%8==0)DIAG("track open=%d f=%d xy=%.1f,%.1f z=%.3f endpoints=%.1f,%.1f:%.1f,%.1f",int(m.opening),g.frames,cx,cy,z,m.cx0,m.cy0,m.cx1,m.cy1);
+            // Opening leash already transforms the child. Slice in display space.
+            const bool display=m.opening;
+            const float scale=display?1.f:z;
+            const float top=display?0.f:cy-.5f*visibleH*z;
+            const float left=display?0.f:cx-600*z;
+            // The opening leash can swap its child to a full-screen buffer.
+            // Bound every strip to the current card, never to the full display.
+            const int xMin=display?int(ceilf(fmaxf(0.f,cx-live.w*.5f))):0;
+            const int xMax=display?int(floorf(fminf(1200.f,cx+live.w*.5f))):1200;
+            const int yMin=display?int(ceilf(fmaxf(0.f,cy-live.h*.5f))):0;
+            const int yMax=display?int(floorf(fminf(2608.f,cy+live.h*.5f))):int(visibleH+.5f);
+            const bool valid=xMax>xMin&&yMax-yMin>=16;
+            const float span=valid?float(yMax-yMin):16.f;
+            for(int j=0;j<16;j++){
+                P sc=g.sc[j];int y=yMin+int(span*j/16+.5f),bottom=yMin+int(span*(j+1)/16+.5f);
+                if(!g.frames){linkOriginal(tx,&sc,&root);sys.setLayer(tx,&sc,j+1);sys.show(tx,&sc);}
+                if(!valid){stripAlpha(tx,&sc,0.f);continue;}
+                // Only extrude the outer 6 source pixels; never mirror the control area.
+                if(xMax-xMin<120||j<2||j>13||fade<.01f||fabsf(amp)<.5f){stripAlpha(tx,&sc,0.f);continue;}
+                const bool right=amp>0;
+                // Opening: sample just inside the card and anchor the inner edge.
+                const int inset=display?8:0;
+                const int lo=right?xMax-inset-6:xMin+inset,hi=lo+6;
+                int rect[4]={lo,y,hi,bottom};cropStrip(tx,&sc,rect);
+                const float edge=right?xMax:xMin;
+                const float source=right?hi:lo;
+                const float t0=(j-2)/12.f,t1=(j-1)/12.f;
+                const float cap=fminf(display?14.f:26.f,live.w*.035f);
+                const float a=fminf(cap,fabsf(amp)*.34f)*(right?1.f:-1.f);
+                auto profile=[&](float t){float q=4*t*(1-t);return a*q*q;};
+                float x0=profile(t0),x1=profile(t1);
+                float overlap=display?22.f:6.f*scale;
+                float k=(x1-x0)/(bottom-y),sx=(overlap+fmaxf(fabsf(x0),fabsf(x1)))/6.f;
+                sys.matrix(tx,&sc,sx,0,k,scale);sys.setPos(tx,&sc,left+scale*edge-sx*source+x0-k*y,top);
+                float gate=display?smooth(.52f,.68f,size)*(1-smooth(.81f,.91f,size)):1.f;
+                stripAlpha(tx,&sc,fade*gate*fminf(1.f,fabsf(a)/4.f));
+            }
+            if(g.frames==2)DIAG("strips amplitude=%.2f",amp);
+        }
         float v=end?0:turn(tiltTime,phase,m);
         if(tx){
             if(m.opening)m.pos*=1.f+.05f*innerWeight(m.grid);
             float a=m.angle*v*m.pos, q=m.opening?p:1.f-p;
+            // Landscape close: project both layers from the same visible box.
+            // Keep the icon's own texture basis, not its separate spring endpoints.
+            const bool wideClose=!m.opening && m.w>m.h && m.iconRot;
             float scale=layerScale(s.m,q);
+            float boxW=m.iw+(m.w-m.iw)*q,boxH=m.ih+(m.h-m.ih)*q;
+            if(m.w>m.h && m.iconRot && paired){
+                if(m.wr>0 && m.hr>0 && !anchor.reversing){
+                    float w=m.gw0+(m.gw1-m.gw0)*progress(t,m.wd,m.wr);
+                    float h=m.gh0+(m.gh1-m.gh0)*progress(t,m.hd,m.hr);
+                    if(w>=1 && h>=1 && w<=m.w*1.1f && h<=m.h*1.1f){boxW=w;boxH=h;}
+                }
+                if(s.m.icon){
+                    const float ref=s.m.byWidth?(s.m.refW>0?s.m.refW:s.m.iw):(s.m.refH>0?s.m.refH:s.m.ih);
+                    if(ref>0)scale=(s.m.byWidth?boxW:boxH)/ref;
+                }else scale=fmaxf(boxW/m.w,boxH/m.h);
+            }
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
             bool pull=pullMode.load()&&paired&&!end&&!s.reversing&&!batch[mate[i]].reversing&&s.id>=0&&s.id==batch[mate[i]].id&&s.m.corners.ready()&&batch[mate[i]].m.corners.ready();
-            float depth=m.depth*(1.f-pulse)*(pull?1.f-.14f*(amplitude.load()*.01f)*corner::weight(q)*v:1.f);
+            float depth=m.depth*(1.f-pulse);
+            // Paired landscape close only: soften perspective during overlap.
+            if(wideClose && paired && !end && !s.reversing && !batch[mate[i]].reversing){
+                float x=(q-.66f)/.13f;
+                float w=fmaxf(0.f,1.f-x*x);
+                depth*=1.f+.09f*w*w;
+            }
             float roll=end?0:rollFor(m.roll*v*m.pos,m.x);
             Pose out{-m.y*a,m.x*a,roll,depth};
-            const Slot& src=paired && batch[mate[i]].blendStart>s.blendStart?batch[mate[i]]:s;
+            const Slot& src=paired && batch[mate[i]].blendStart>s.blendStart?batch[mate[i]]:anchor;
             if(!end && src.blendStart){
                 float window=fminf(src.reversing?.115f:.085f,m.finish*.76f);
                 float u=fminf(1,fmaxf(0,float(stamp-src.blendStart)*1e-9f/fmaxf(.001f,window)));
@@ -393,8 +569,19 @@ void tick(int64_t stamp){
             }
             if(!m.opening){
                 float fade=closeFade(p);
+                // Settle before the launcher crossfade; use card phase on both surfaces.
+                if(wideClose){
+                    const float u=fminf(1.f,fmaxf(0.f,(p-.26f)/.36f));
+                    fade=(1.f-u)*(1.f-u)*(1.f+2.f*u);
+                }
                 if(s.m.icon&&!paired&&!s.inherited)fade=0;
                 out.x*=fade;out.y*=fade;out.z*=fade;
+            }
+            // Preserve the close curve; opening uses the original immediate icon rise.
+            if(wideClose){
+                float u=fminf(1.f,fmaxf(0.f,(q-.52f)/.28f));
+                float gate=u*u*(3.f-2.f*u);
+                out.x*=gate;out.y*=gate;out.z*=gate;
             }
             output[i]=out;
             if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexMotionTrace","%s id=%d layer=%d icon=%d rev=%u reverse=%d blend=%d gain=%.3f phase=%.3f damping=%.3f response=%.3f depth=%.1f ms=%.1f grid=%.2f estimated=%.3f tiltDeg=%.2f rollDeg=%.2f paired=%d end=%d cancel=%d",m.opening?"open":"close",s.id,s.layer,int(s.m.icon),s.rev,int(s.reversing),int(src.blendStart!=0),v,phase,m.damping,m.response,out.depth,t*1000,m.grid,p,hypotf(out.x,out.y)*57.29578f,out.z*57.29578f,int(paired),int(end),int(s.cancel));
@@ -459,6 +646,7 @@ void tick(int64_t stamp){
     }
     for(int i=0;i<8;i++){
         Slot& slot=slots[i];Slot& s=batch[i];if(!s.sc)continue;bool end=ended[i];
+        if(strips[i].n){if(end||err)retireStrips(strips[i]);else strips[i].frames++;}
         if(!end && !err)continue;
         P drop=nullptr;
         pthread_mutex_lock(&lock);
@@ -491,10 +679,19 @@ P run(P){
     }
 }
 // Exact system image only: no guessing private ABI after OTA, no private dlopen dependency.
+static bool strictBuild=false;
 int findGui(dl_phdr_info* info,size_t,P out){
     const char* name=info->dlpi_name;if(!name)return 0;
     const char* base=strrchr(name,'/');if(strcmp(base?base+1:name,"libgui.so"))return 0;
-    *static_cast<uintptr_t*>(out)=info->dlpi_addr;return 1;
+    uintptr_t addr=info->dlpi_addr;
+    if(!strictBuild){*static_cast<uintptr_t*>(out)=addr;return 1;}
+    constexpr unsigned char id[]={0x8c,0x0b,0xc2,0xc8,0xce,0xb8,0x63,0xe5,0xcf,0xd5,0x83,0x5a,0xfb,0xa1,0xf1,0xab};
+    for(int i=0;i<info->dlpi_phnum;i++){
+        auto& h=info->dlpi_phdr[i];
+        if(h.p_type==PT_NOTE && h.p_vaddr<=0x358 && h.p_vaddr+h.p_memsz>=0x368 && readAt<unsigned>( (P)addr,0x348)==4 && readAt<unsigned>((P)addr,0x34c)==16 && readAt<unsigned>((P)addr,0x350)==3 && !memcmp((P)(addr+0x354),"GNU",4) && !memcmp((P)(addr+0x358),id,16)){
+            *static_cast<uintptr_t*>(out)=addr;return 1;
+        }
+    }return 0;
 }
 static P guiSym(const char* name,uintptr_t b){
  static P h=nullptr;if(!h)h=dlopen("libgui.so",RTLD_NOLOAD|RTLD_NOW);
@@ -513,7 +710,20 @@ uintptr_t resolve(){
     sys.stretch=(decltype(sys.stretch))guiSym("_ZN7android21SurfaceComposerClient11Transaction16setStretchEffectERKNS_2spINS_14SurfaceControlEEERKNS_13StretchEffectE",b);
     sys.apply=(decltype(sys.apply))guiSym("_ZN7android21SurfaceComposerClient11Transaction5applyEbb",b);
     sys.layer=(decltype(sys.layer))guiSym("_ZNK7android14SurfaceControl10getLayerIdEv",b);
+    stripAlpha=(decltype(stripAlpha))guiSym("_ZN7android21SurfaceComposerClient11Transaction8setAlphaERKNS_2spINS_14SurfaceControlEEEf",b);
+    cropStrip=(decltype(cropStrip))guiSym("_ZN7android21SurfaceComposerClient11Transaction7setCropERKNS_2spINS_14SurfaceControlEEERKNS_4RectE",b);
+    sys.matrix=(decltype(sys.matrix))guiSym("_ZN7android21SurfaceComposerClient11Transaction9setMatrixERKNS_2spINS_14SurfaceControlEEEffff",b);
+    sys.hide=(decltype(sys.hide))guiSym("_ZN7android21SurfaceComposerClient11Transaction4hideERKNS_2spINS_14SurfaceControlEEE",b);
+    sys.setPos=(decltype(sys.setPos))guiSym("_ZN7android21SurfaceComposerClient11Transaction11setPositionERKNS_2spINS_14SurfaceControlEEEff",b);
+    sys.show=(decltype(sys.show))guiSym("_ZN7android21SurfaceComposerClient11Transaction4showERKNS_2spINS_14SurfaceControlEEE",b);
+    sys.setLayer=(decltype(sys.setLayer))guiSym("_ZN7android21SurfaceComposerClient11Transaction8setLayerERKNS_2spINS_14SurfaceControlEEEi",b);
     if(!(sys.create&&sys.destroy&&sys.retain&&sys.release&&sys.rotate&&sys.apply&&sys.layer))return 0;
+    getDef=(GetDefault)guiSym("_ZN7android21SurfaceComposerClient10getDefaultEv",b);
+    mirrorSf=(MirrorSf)guiSym("_ZN7android21SurfaceComposerClient13mirrorSurfaceEPNS_14SurfaceControlES2_S2_",b);
+    getParenting=(GetParenting)guiSym("_ZN7android14SurfaceControl17getParentingLayerEv",b);
+    layerMetaCtor=(CtorEv)guiSym("_ZN7android3gui13LayerMetadataC1Ev",b);
+    string8Ctor=(StrCtor)dlsym(RTLD_DEFAULT,"_ZN7android7String8C1EPKc");
+    createChecked=(CreateChecked)guiSym("_ZN7android21SurfaceComposerClient20createSurfaceCheckedERKNS_7String8EjjiPNS_2spINS_14SurfaceControlEEEiRKNS4_INS_7IBinderEEERKNS_3gui13LayerMetadataEPj",b);
     return b?b:1;
 }
 void loaded(const char*,P){}
@@ -522,8 +732,19 @@ std::atomic_flag once=ATOMIC_FLAG_INIT;
 extern "C" JNIEXPORT void JNICALL Java_cn_ultraelysia_flexmotion_Entry_setConfig(JNIEnv*,jclass,jint a,jint d,jint s,jint duration,jint pivot,jint roll,jint rt,jint iconRot){setting.store(pct(a,d,s,duration,pivot,roll,rt,iconRot));}
 extern "C" JNIEXPORT Callback native_init(const API* api){
     if(!api||!api->hook||strcmp(getprogname(),"com.miui.home")||once.test_and_set())return loaded;
+    char compat[PROP_VALUE_MAX]={};int cn=__system_property_get("debug.flexmotion.compat",compat);
+    strictBuild=cn>0&&compat[0]=='0';
+    char bend[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.bend",bend);bendTest=bend[0]=='1';
     uintptr_t b=resolve();
     if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui symbols unavailable");return loaded; }
+    if(bendTest){
+        uintptr_t verified=0;bool prev=strictBuild;strictBuild=true;dl_iterate_phdr(findGui,&verified);strictBuild=prev;
+        P fn=verified==b?guiSym("_ZN7android19SFAnimationListener23onSFAnimationHomeParamsENS_3gui14CallAnimParamsEi",b):nullptr;
+
+        int rc=fn?api->hook(fn,(P)inspectHome,(P*)&homeOrig):-1;
+        __android_log_print(ANDROID_LOG_INFO,"FlexCoords","live rc=%d",rc);
+        if(rc)bendTest=false;
+    }
     P pStart=guiSym("_ZN7android21SurfaceComposerClient11Transaction16startSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
     P pStop =guiSym("_ZN7android21SurfaceComposerClient11Transaction15stopSFAnimationERKNS_2spINS_14SurfaceControlEEEi",b);
     P pAdj  =guiSym("_ZN7android21SurfaceComposerClient11Transaction17adjustSFAnimationERKNS_2spINS_14SurfaceControlEEERKNS2_INS_3gui17SfAnimationParamsEEE",b);
@@ -539,13 +760,15 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
     char soft[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.pull",soft);
     char level[PROP_VALUE_MAX]={};if(__system_property_get("debug.flexmotion.pull_amt",level)>0)amplitude.store(bound(atoi(level),0,200));
     char dbg[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.logs",dbg);traceMotion=dbg[0]=='1';
-    if(traceMotion&&!st&&!ad){
+    if((traceMotion||bendTest)&&!st&&!ad){
       P link=guiSym("_ZN7android21SurfaceComposerClient11Transaction8reparentERKNS_2spINS_14SurfaceControlEEES6_",b);
+      if(!traceMotion){linkOriginal=(Start)link;}else{
       int status=link?api->hook(link,(P)observeLink,(P*)&linkOriginal):-1;
       __android_log_print(ANDROID_LOG_INFO,"FlexParent","observer=%d",status);
+      }
     }
     DIAG("pull amount=%d",amplitude.load());
-    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("abi=%d enabled=%d",abi,enabled.load());
+    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("strict=%d abi=%d enabled=%d getDef=%p mirror=%p bend=%d",int(strictBuild),abi,enabled.load(),(void*)getDef,(void*)mirrorSf,int(bendTest));
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;

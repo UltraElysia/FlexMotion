@@ -2052,7 +2052,7 @@
 
     invoke-static {v5}, Landroidx/compose/runtime/ComposerKt;->sourceInformationMarkerEnd(Landroidx/compose/runtime/Composer;)V
 
-    const/16 v64, 0x7f8
+    const/16 v64, 0x5f8
 
     const/16 v65, 0x0
 
@@ -2068,7 +2068,8 @@
 
     const/16 v61, 0x0
 
-    const/16 v62, 0x0
+    invoke-static {}, Lcn/ultraelysia/flexmotion/MainActivity;->headerRamp()Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;
+    move-result-object v62
 
     const/16 v63, 0x0
 
@@ -5211,10 +5212,7 @@
 
     move-result v0
 
-    sget-object v2, Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;->Companion:Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur$Companion;
-
-    invoke-virtual {v2}, Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur$Companion;->getTop()Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;
-
+    invoke-static {}, Lcn/ultraelysia/flexmotion/MainActivity;->headerRamp()Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;
     move-result-object v2
 
     invoke-static {p0, v1, v0, v2}, Ltop/yukonga/miuix/kmp/blur/BackdropEffectsKt;->progressiveBlur(Ltop/yukonga/miuix/kmp/blur/BackdropEffectScope;FFLtop/yukonga/miuix/kmp/blur/ProgressiveBlur;)V
@@ -6619,4 +6617,15 @@
     invoke-static {p1, v1, p0, v2, v1}, Landroidx/activity/compose/ComponentActivityKt;->setContent$default(Landroidx/activity/ComponentActivity;Landroidx/compose/runtime/CompositionContext;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)V
 
     return-void
+.end method
+
+.method private static headerRamp()Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;
+ .registers 5
+ new-instance v0, Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;
+ const/high16 v1, 0x42b40000
+ const/4 v2, 0
+ const v3, 0x3f6b851f
+ const/high16 v4, 0x3fc00000
+ invoke-direct {v0,v1,v2,v3,v4}, Ltop/yukonga/miuix/kmp/blur/ProgressiveBlur;-><init>(FFFF)V
+ return-object v0
 .end method

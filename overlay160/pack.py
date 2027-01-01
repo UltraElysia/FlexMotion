@@ -3,7 +3,7 @@ SRC=os.environ['SRC']; OUT='unsigned.apk'
 src=zipfile.ZipFile(SRC);man=src.read('AndroidManifest.xml')
 a=b'\x06\0'+'1.5.15'.encode('utf-16le')+bytes(2); b=struct.pack('<I',10515)
 assert man.count(a)==man.count(b)==1
-man=man.replace(a,b'\x05\0'+'1.6.0'.encode('utf-16le')+bytes(4)).replace(b,struct.pack('<I',10600))
+man=man.replace(a,b'\x05\0'+'1.6.1'.encode('utf-16le')+bytes(4)).replace(b,struct.pack('<I',10601))
 repl={'classes3.dex':open('motion.dex','rb').read(),'AndroidManifest.xml':man,'classes2.dex':open('updated.dex','rb').read(),'lib/arm64-v8a/libflex.so':open('native/libflex.so','rb').read()}
 def dostime(dt):
     y,m,d,h,mi,s=dt

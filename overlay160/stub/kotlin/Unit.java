@@ -1,0 +1,1 @@
+package kotlin; public class Unit {public static Unit INSTANCE;}

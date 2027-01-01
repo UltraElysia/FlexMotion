@@ -88,7 +88,7 @@ static bool safeCorners(const Radii& c,float lo,float hi){return c.ready()&&lo>0
 struct Vec{uintptr_t vt;float x,y;};struct R{uintptr_t vt;Vec a[4];};static_assert(sizeof(R)==72);
 P (*setter)(P,SP,const R*);uintptr_t rv,vv;
 static std::atomic<int> amplitude{100};
-std::atomic<bool> enabled{false},pullMode{false};
+std::atomic<bool> enabled{false};
 static bool traceMotion=false;
 #define DIAG(...) if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexCorners",__VA_ARGS__)
 struct Motion {float x,y,w,h,damping,response,angle,depth,stretch;bool opening;bool icon;float iw,ih;float refW=0,refH=0;bool byWidth=false;bool iconRot=false;float duration=1;float pivot=1;float rt=1.5f;float roll=0;float peak=0,finish=0;float pos=1;float grid=0;Radii corners{};float cx0,cx1,cy0,cy1,gw0,gw1,gh0,gh1;float wd=0,wr=0,hd=0,hr=0;};
@@ -117,19 +117,12 @@ bool decode(P p,Config cfg,Motion& m){
     if(!p || (readAt<int>(p,64)!=2 && readAt<int>(p,64)!=1) || !(cfg&0xff0000ff00ffULL))return false;
     size_t n=readAt<size_t>(p,32); if(n<4||n>96)return false;
     P todo[16],node=readAt<P>(p,24);int top=0,mask=0;
-    Radii channels{};Pair a[4]={};float axisD[2]={},axisR[2]={};float damping=0,response=0;
+    Pair a[4]={};float axisD[2]={},axisR[2]={};float damping=0,response=0;
     const char* keys[]={"centerX","centerY","width","height"};
     while(node || top){
         if(!node){node=todo[--top];continue;}
         if(!n-- || top>=16 || (uintptr_t(node)&7))return false;
         unsigned tag=readAt<unsigned char>(node,32);
-        if(enabled.load()&&tag==18){
-            const char* names[]={"cornerTLX","cornerTLY","cornerTRX","cornerTRY","cornerBLX","cornerBLY","cornerBRX","cornerBRY"};
-            for(int j=0;j<8;j++)if(!memcmp((char*)node+33,names[j],9)){
-                P prop=readAt<P>(node,56);
-                if(prop&&!(uintptr_t(prop)&7))channels.add(j,readAt<Pair>(prop,16));else channels.mask|=256;
-            }
-        }
         for(int i=0;i<4;i++){
             size_t len=strlen(keys[i]);
             if(tag!=len*2 || memcmp((char*)node+33,keys[i],len))continue;
@@ -167,10 +160,6 @@ bool decode(P p,Config cfg,Motion& m){
  m.grid=rawDist<2?0:.7f*fmaxf(gx,gy)+.3f*sqrtf(.5f*(gx*gx+gy*gy));
  m.wd=axisD[0];m.wr=axisR[0];m.hd=axisD[1];m.hr=axisR[1];
  iconBasis(p,m);
-    if(enabled.load()){
-        if(rawDist>=2)m.corners=channels;
-        DIAG("id=%d icon=%d open=%d channels=%x valid=%d",readAt<int>(p,72),m.icon,open,channels.mask,m.corners.ready());
-    }
     return true;
 }
 // Analytical zero-velocity step used only as a clock. Stop on first crossing, not on settling.
@@ -239,7 +228,7 @@ float turnBase(float t,float p,const Motion& m){
 struct Pose{float x,y,z,depth;};
 static std::atomic<int64_t> lastClose{0};
 static bool allowRadius(bool opening,int64_t start,int64_t close){return opening&&(!close||start-close>350000000LL);}
-struct Slot {P sc;int layer,id;Motion m;int64_t begin;unsigned rev;bool cancel;int retries; bool inherited;bool reversing;Pose last,from;int64_t seen,blendStart;bool dirty;Radii saved;float lastP;};
+struct Slot {P sc;int layer,id;Motion m;int64_t begin;unsigned rev;bool cancel;int retries; bool inherited;bool reversing;Pose last,from;int64_t seen,blendStart;bool dirty;Radii saved;float lastP;Pose velocity,tangent;float trough,returnP;bool expanding;int64_t adjusted;float baseH;float fullH;bool dimmed;float lastDim;int64_t stopped;};
 // Only undo our own override, never drive a cancelled transition to its endpoint.
 static float restoreAt(const Slot& s,float u){
  if(!s.dirty||!s.saved.ready()||s.begin>s.seen)return -1.f;
@@ -252,7 +241,12 @@ static bool competing(const Slot* list,int i){
  for(int k=0;k<8;k++)if(k!=i&&list[k].sc&&!list[k].cancel&&list[k].m.icon==a.m.icon&&list[k].m.opening==a.m.opening)return true;
  return false;
 }
-static float closeFade(float p){float x=fminf(1.f,fmaxf(0.f,(p-.42f)/.40f));return (1-x)*(1-x)*(1+2*x);}
+static float legacyCloseFade(float p){float x=fminf(1.f,fmaxf(0.f,(p-.42f)/.40f));return (1-x)*(1-x)*(1+2*x);}
+static float closeFade(float p){
+ // Portrait: settle with predicted remaining travel, not a second time envelope.
+ float u=fminf(1.f,fmaxf(0.f,(p-.42f)/.58f));
+ return (1-u)*(1+u);
+}
 static bool handoff(const Slot& x,const Slot& y,double dt,float dir){
  if(sameRun(x.id,y.id))return dt<=(x.m.opening?110:120)&&dir<=.27f;
  return !x.m.opening&&!y.m.opening&&dt<=80&&dir<.08f&&fabsf(x.m.iw-y.m.iw)<8&&fabsf(x.m.ih-y.m.ih)<8&&fabsf(x.m.grid-y.m.grid)<.035f;
@@ -280,19 +274,24 @@ void submit(P sc,int id,const Motion* m,bool stopping=false){
             bool keep=s.sc && !s.cancel && s.id==id && m->opening==s.m.opening && s.m.icon==m->icon && (s.inherited||m->icon) && now()-s.begin<350000000;
             if(keep){if(enabled.load()){s.m.corners=m->corners;s.rev=++sequence;}pthread_mutex_unlock(&lock);return;}
             auto stampNow=now();
-            bool bridge=sameRun(s.id,id)&&!s.cancel&&s.last.depth>0 && s.m.icon==m->icon && stampNow-s.seen<65000000 && stampNow>=s.seen;
-            s.reversing=bridge && (s.m.opening!=m->opening || s.reversing);s.from=bridge?s.last:Pose{};s.blendStart=bridge?stampNow:0;
+            bool resume=s.stopped && s.layer==key && s.m.icon==m->icon && s.m.opening!=m->opening && s.id>=0 && id>s.id && id-s.id==1 && stampNow-s.stopped<=110000000LL && s.last.depth>0;
+            s.stopped=0;
+            bool bridge=resume || sameRun(s.id,id)&&!s.cancel&&s.last.depth>0 && s.m.icon==m->icon && stampNow-s.seen<65000000 && stampNow>=s.seen;
+            s.reversing=bridge && (s.m.opening!=m->opening || (s.reversing && stampNow-s.blendStart<85000000));s.tangent=bridge?s.velocity:Pose{};if(!bridge)s.velocity={};s.from=bridge?s.last:Pose{};s.blendStart=bridge?stampNow:0;
             if(s.sc && (s.cancel || s.id!=id || s.m.opening!=m->opening || s.m.icon!=m->icon)){
                 if(s.dirty)DIAG("discard old radius layer=%d id=%d next=%d",key,s.id,id);
                 s.dirty=false;s.saved={};s.lastP=0;
             }
-            s.inherited=false;
+            s.adjusted=0;s.baseH=0;
+            if(m->opening || s.layer!=key || !s.seen || stampNow-s.seen>250000000LL)s.fullH=m->h;
+            else s.fullH=fmaxf(s.fullH,m->h);
+            s.returnP=0;s.trough=1.f;s.expanding=false;s.inherited=false;
             s.layer=key;s.id=id;s.begin=now();s.cancel=false;s.retries=0;
             Motion next=*m;
             // A replacement must also neutralize channels owned by its predecessor.
             if(s.m.stretch && !next.stretch)next.stretch=-1;
             s.m=next;s.rev=++sequence;
-        }else if(s.sc){s.cancel=true;s.rev=++sequence;}
+        }else if(s.sc){if(stopping && !s.cancel && s.last.depth>0 && s.m.h>s.m.w)s.stopped=now();s.cancel=true;s.rev=++sequence;}
     }
     pthread_mutex_unlock(&lock);ALooper_wake(l);
 }
@@ -338,18 +337,34 @@ static P observeLink(P tx,SP child,SP parent){
  }
  return ret;
 }
+static std::atomic<int> joinOpt[7]={{30},{100},{100},{100},{100},{100},{100}};
 P onStart(P tx,SP sc,SP params){
+    char txt[PROP_VALUE_MAX]={};int vals[7];
+    if(__system_property_get("debug.flexmotion.join",txt)>0 && sscanf(txt,"%d,%d,%d,%d,%d,%d,%d",vals,vals+1,vals+2,vals+3,vals+4,vals+5,vals+6)==7){
+        const int lo[]={15,75,0,0,0,60,60},hi[]={65,100,100,100,100,180,180};for(int k=0;k<7;k++)joinOpt[k].store(bound(vals[k],lo[k],hi[k]));
+    }
     P result=original(tx,sc,params);
     if(sc && *sc && params && *params){Motion m{};bool ok=decode(*params,config(),m);
         if(traceMotion&&ok)__android_log_print(ANDROID_LOG_INFO,"FlexParent","start child=%d id=%d icon=%d open=%d",sys.layer(*sc),readAt<int>(*params,72),int(m.icon),int(m.opening));
-        if(ok&&!m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexSpring","%d %d %d",int(m.opening),int(m.damping*10000+.5f),int(m.response*10000+.5f));
+        if(traceMotion&&ok&&!m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexSpring","%d %d %d",int(m.opening),int(m.damping*10000+.5f),int(m.response*10000+.5f));
         submit(*sc,readAt<int>(*params,72),ok?&m:nullptr);}
     return result;
 }
 P onAdjust(P tx,SP sc,SP params){
     P result=adjust(tx,sc,params);
     if(sc && *sc && params && *params){
-        Motion m{}; if(decode(*params,config(),m))submit(*sc,readAt<int>(*params,72),&m);
+        Motion m{}; if(decode(*params,config(),m)){if(traceMotion&&m.opening&&!m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexReverse","adjust open");submit(*sc,readAt<int>(*params,72),&m);}
+        else if(readAt<int>(*params,64)==-1){
+            int id=readAt<int>(*params,72),key=sys.layer(*sc);auto at=now();
+            pthread_mutex_lock(&lock);
+            for(auto& x:slots)if(x.sc && x.layer==key && !x.m.opening && x.m.h>x.m.w && x.id>=0 && id>x.id && id-x.id==1 && at-x.begin<1100000000LL){
+                if(x.cancel && (!x.stopped || at-x.stopped>110000000LL || x.retries))continue;
+                x.cancel=false;x.stopped=0;
+                x.id=id;x.adjusted=at;x.baseH=0;x.rev=++sequence;x.m.corners={};
+                if(traceMotion&&!x.m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexLate","matched id=%d age=%lld",id,(long long)((at-x.begin)/1000000));
+            }
+            pthread_mutex_unlock(&lock);
+        }
         else if(enabled.load()){pthread_mutex_lock(&lock);for(auto& x:slots)if(x.sc==*sc){x.m.corners={};x.rev=++sequence;}pthread_mutex_unlock(&lock);}
     }
     return result;
@@ -412,21 +427,83 @@ void tick(int64_t stamp){
         }
     }
     for(int i=0;i<8;i++)if(mate[i]>=0){auto &x=batch[i];auto &y=batch[mate[i]];
-        if(y.blendStart>x.blendStart){x.blendStart=y.blendStart;x.from=y.from;x.reversing=y.reversing;
-        pthread_mutex_lock(&lock);if(slots[i].rev==x.rev){slots[i].blendStart=x.blendStart;slots[i].from=x.from;slots[i].reversing=x.reversing;}pthread_mutex_unlock(&lock);}}
+        if(y.blendStart>x.blendStart){x.blendStart=y.blendStart;x.from=y.from;x.tangent=y.tangent;x.reversing=y.reversing;
+        pthread_mutex_lock(&lock);if(slots[i].rev==x.rev){slots[i].blendStart=x.blendStart;slots[i].from=x.from;slots[i].tangent=x.tangent;slots[i].reversing=x.reversing;}pthread_mutex_unlock(&lock);}}
+    LiveBox frame[16];
+    pthread_mutex_lock(&liveLock);memcpy(frame,boxes,sizeof frame);pthread_mutex_unlock(&liveLock);
+    const auto frameNow=now();
     const auto closeStamp=lastClose.load();
-    bool write[8]={},mod[8]={};float cp[8]={};
     Pose output[8]{};
-    P tx=sys.create();int err=-1;
+    bool hasOps=bendTest;P tx=sys.create();int err=-1;
     for(int i=0;i<8;i++){
         Slot& s=batch[i]; if(!s.sc){retireStrips(strips[i]);continue;}
         bool paired=mate[i]>=0;
+        if(s.cancel && s.stopped && frameNow-s.stopped<180000000LL && !s.retries){
+            if(s.dimmed && tx && stripAlpha){hasOps=true;stripAlpha(tx,&s.sc,1.f);s.dimmed=false;}
+            if(frameNow-s.stopped<110000000LL){output[i]=s.last;ended[i]=false;continue;}
+        }
         const Slot& anchor=(s.m.icon&&paired)?batch[mate[i]]:s;
         Motion m=anchor.m;int64_t start=anchor.begin;
         float t=fmaxf(0,(stamp-start)*1e-9f),p=progress(t,m.damping,m.response);
         float tiltTime=gridClock(t,m);
+        const bool portraitClose=!m.opening && m.h>=m.w;
+        bool reopen=m.opening && (anchor.reversing || s.reversing || (closeStamp>0 && start>=closeStamp && start-closeStamp<300000000LL && m.gw0>m.gw1*.20f));
+        bool nativeClose=false;float measured=-1.f;float openP=p;float low=anchor.trough;bool expanding=anchor.expanding;
+        if(portraitClose && anchor.adjusted && anchor.id>=0 && !s.cancel){
+            const auto& b=frame[anchor.id%16];
+            if(b.id==anchor.id && b.at>=anchor.adjusted && frameNow-b.at<50000000LL){
+                float base=anchor.baseH>0?fminf(anchor.baseH,b.h):b.h;
+                batch[i].baseH=base;
+                if(b.h>base+12 && b.h>m.gh1*1.18f && anchor.fullH>base+64){
+                    pthread_mutex_lock(&lock);
+                    for(int j=0;j<8;j++)if((j==i||j==mate[i]) && slots[j].rev==batch[j].rev && slots[j].id==anchor.id && slots[j].adjusted){
+                        auto& z=slots[j];auto& a=z.m;
+                        a.opening=true;a.gh0=base;a.gh1=anchor.fullH;a.h=a.gh1;a.gw0=b.w;a.gw1=a.w;
+                        a.damping=1.1f;a.response=.30f;a.peak=crossing(.45f,a.damping,a.response);a.finish=crossing(.97f,a.damping,a.response);
+                        z.returnP=0;z.begin=frameNow;z.adjusted=0;z.reversing=true;z.from=z.last;z.tangent=z.velocity;z.blendStart=frameNow;z.rev=++sequence;
+                        if(traceMotion&&!a.icon)__android_log_print(ANDROID_LOG_INFO,"FlexReverse","adjust resumed id=%d h=%.0f:%.0f",z.id,base,b.h);
+                    }
+                    pthread_mutex_unlock(&lock);
+                }
+            }
+        }
+        if((portraitClose||reopen) && anchor.id>=0 && !s.cancel){
+            const auto &b=frame[anchor.id%16];
+            float dw=m.gw0-m.gw1,dh=m.gh0-m.gh1;
+            if(b.id==anchor.id && b.at>=start && frameNow-b.at<50000000LL && (reopen?(dw< -32 && dh< -32):(dw>32 && dh>32))){
+                float x=(b.w-m.gw1)/dw,y=(b.h-m.gh1)/dh;
+                if(x>=-.08f && y>=-.08f && x<=1.1f && y<=1.1f && fabsf(x-y)<.45f){
+                    float rem=fminf(1.f,fmaxf(0.f,fmaxf(x,y)));
+                    if(reopen){
+                        // Bound correction when callback and local spring disagree.
+                        measured=1.f-rem;float d=1.f-rem-p;
+                        openP=p+fminf(.035f,fmaxf(-.035f,d))*fminf(1.f,20.f*fminf(p,1.f-p));
+                    }else{
+                        low=fminf(low,rem);
+                        if(!expanding && low<.88f && rem>low+.025f){
+                            expanding=true;
+                            if(traceMotion&&!s.m.icon)__android_log_print(ANDROID_LOG_INFO,"FlexReverse","size reversal id=%d",anchor.id);
+                        }
+                        p=1.f-rem;nativeClose=true;
+                    }
+                }
+            }
+        }
+        if(nativeClose){batch[i].trough=low;batch[i].expanding=expanding;}
+        if(portraitClose){
+            float rise=fminf(1.f,fmaxf(0.f,p/.56f));
+            tiltTime=m.peak*rise;
+        }
+        if(reopen){
+            float u=fminf(1.f,fmaxf(0.f,openP));
+            // One smooth peak; avoid resetting the full tilt on a short remaining path.
+            float rise=fminf(1.f,u/.52f);
+            float tail=fmaxf(0.f,(u-.52f)/.48f);
+            tiltTime=u<.52f?m.peak*rise*rise*(3.f-2.f*rise):m.peak+(m.finish-m.peak)*tail;
+        }
         float phase=progress(tiltTime,m.damping,m.response);
-        bool end=s.cancel||(!m.opening&&(tiltTime>=m.finish||phase>=.90f))||t>=.75f;ended[i]=end;
+        bool pending=portraitClose && anchor.adjusted && frameNow-anchor.adjusted<100000000LL;
+        bool end=s.cancel||(!portraitClose&&!m.opening&&(tiltTime>=m.finish||phase>=.90f))||(t>=(portraitClose?1.10f:.75f)&&!pending);ended[i]=end;
         static SpRet cached{};
         auto& g=strips[i];
         LiveBox live{};
@@ -527,26 +604,41 @@ void tick(int64_t stamp){
         float v=end?0:turn(tiltTime,phase,m);
         if(tx){
             if(m.opening)m.pos*=1.f+.05f*innerWeight(m.grid);
+            if(reopen) v*=.75f+.25f*sqrtf(fminf(1.f,fmaxf(0.f,1.f-m.gh0/fmaxf(1.f,m.gh1))));
+            if(!end && nativeClose && expanding){
+                float u=fminf(1.f,fmaxf(0.f,(1.f-p-low)/fmaxf(.12f,1.f-low)));
+                float w=4.f*u*(1.f-u);
+                v+=(fminf(1.f,2.f*m.duration)-v)*w*w;
+            }
             float a=m.angle*v*m.pos, q=m.opening?p:1.f-p;
             // Landscape close: project both layers from the same visible box.
             // Keep the icon's own texture basis, not its separate spring endpoints.
             const bool wideClose=!m.opening && m.w>m.h && m.iconRot;
             float scale=layerScale(s.m,q);
             float boxW=m.iw+(m.w-m.iw)*q,boxH=m.ih+(m.h-m.ih)*q;
-            if(m.w>m.h && m.iconRot && paired){
+            if((m.w>m.h || portraitClose) && m.iconRot && paired){
                 if(m.wr>0 && m.hr>0 && !anchor.reversing){
                     float w=m.gw0+(m.gw1-m.gw0)*progress(t,m.wd,m.wr);
                     float h=m.gh0+(m.gh1-m.gh0)*progress(t,m.hd,m.hr);
                     if(w>=1 && h>=1 && w<=m.w*1.1f && h<=m.h*1.1f){boxW=w;boxH=h;}
                 }
+                if(portraitClose && nativeClose){const auto& b=frame[anchor.id%16];boxW=b.w;boxH=b.h;}
                 if(s.m.icon){
                     const float ref=s.m.byWidth?(s.m.refW>0?s.m.refW:s.m.iw):(s.m.refH>0?s.m.refH:s.m.ih);
                     if(ref>0)scale=(s.m.byWidth?boxW:boxH)/ref;
+                    // M261DB trace: centered narrow icon crop before native width-fit handoff.
+                    if(portraitClose && nativeClose && s.m.byWidth && s.m.refH>0 && boxW>0 && boxH>2.18f*boxW && boxH<2.4f*boxW)
+                        scale=boxH/s.m.refH;
+                }else if(portraitClose && fabsf(m.w/m.h-1120.f/2436.f)<.025f && m.w<=1121.f){
+                    // M261DB: task leash scales the fullscreen source, not the gesture release bounds.
+                    scale=fmaxf(boxW/1120.f,boxH/2436.f);
                 }else scale=fmaxf(boxW/m.w,boxH/m.h);
             }
             float pulse=fmaxf(0,m.stretch)*v*cosf(phase*3.4906585f);
-            bool pull=pullMode.load()&&paired&&!end&&!s.reversing&&!batch[mate[i]].reversing&&s.id>=0&&s.id==batch[mate[i]].id&&s.m.corners.ready()&&batch[mate[i]].m.corners.ready();
             float depth=m.depth*(1.f-pulse);
+            // M261DB test: normalize camera to display height independent of release size.
+            if(portraitClose && m.iconRot && m.h>0 && fabsf(m.w/m.h-1120.f/2436.f)<.025f)
+                depth*=fminf(2.5f,fmaxf(1.f,2436.f/m.h));
             // Paired landscape close only: soften perspective during overlap.
             if(wideClose && paired && !end && !s.reversing && !batch[mate[i]].reversing){
                 float x=(q-.66f)/.13f;
@@ -556,19 +648,20 @@ void tick(int64_t stamp){
             float roll=end?0:rollFor(m.roll*v*m.pos,m.x);
             Pose out{-m.y*a,m.x*a,roll,depth};
             const Slot& src=paired && batch[mate[i]].blendStart>s.blendStart?batch[mate[i]]:anchor;
-            if(!end && src.blendStart){
-                float window=fminf(src.reversing?.115f:.085f,m.finish*.76f);
+            if(!end && src.blendStart && !src.reversing){
+                float window=fminf(reopen?.092f:.085f,m.finish*.76f);
                 float u=fminf(1,fmaxf(0,float(stamp-src.blendStart)*1e-9f/fmaxf(.001f,window)));
                 float k=(1-u)*(1-u)*(1+2*u);
-                if(src.reversing){
-                    // During rapid reversal settle the existing tilt instead of launching another peak.
-                    out={0,0,0,m.depth};
-                }
                 out.x+=(src.from.x-out.x)*k;out.y+=(src.from.y-out.y)*k;
                 out.z+=(src.from.z-out.z)*k;out.depth+=(src.from.depth-out.depth)*k;
             }
             if(!m.opening){
-                float fade=closeFade(p);
+                float fade=portraitClose?closeFade(p):legacyCloseFade(p);
+                if(portraitClose)fade=1.f;
+                if(portraitClose && p>.56f){
+                    float r=fmaxf(0.f,(1.f-p)/.44f);
+                    fade=sqrtf(r)*(1.5f-.5f*r);
+                }
                 // Settle before the launcher crossfade; use card phase on both surfaces.
                 if(wideClose){
                     const float u=fminf(1.f,fmaxf(0.f,(p-.26f)/.36f));
@@ -583,46 +676,71 @@ void tick(int64_t stamp){
                 float gate=u*u*(3.f-2.f*u);
                 out.x*=gate;out.y*=gate;out.z*=gate;
             }
+            if(!end && src.reversing && src.blendStart && (!s.m.icon||paired||s.inherited)){
+                float window=fminf(reopen?.092f:.085f,fmaxf(.025f,m.finish*.60f));
+                float u=fminf(1.f,fmaxf(0.f,float(stamp-src.blendStart)*1e-9f/window));
+                float k=(1-u)*(1-u)*(1+2*u),h=window*u*(1-u)*(1-u);
+                auto blend=[&](float a,float b,float v){return a*k+b*(1-k)+v*h;};
+                out={blend(src.from.x,out.x,src.tangent.x),blend(src.from.y,out.y,src.tangent.y),blend(src.from.z,out.z,src.tangent.z),blend(src.from.depth,out.depth,0)};
+            }
+            if(reopen && src.reversing && src.blendStart && !end && !s.cancel && m.h>=m.w && src.from.depth>0 && hypotf(src.from.x,src.from.y)>.0035f){
+                // Use remaining expansion rather than elapsed time. Keep the inherited axis.
+                float prev=anchor.returnP;
+                float goal=measured>=0?measured:openP;
+                float step=fminf(.25f,fmaxf(.055f,float(frameNow-anchor.seen)*1e-9f*10.f));
+                float u=fminf(1.f,fmaxf(prev,fminf(prev+step,goal)));
+                batch[i].returnP=u;
+                float k=(1-u)*(1+.6f*u);
+                float keep=fminf(1.f,fmaxf(0.f,(hypotf(src.from.x,src.from.y)-.035f)/.052f));
+                keep=keep*keep*(3.f-2.f*keep);
+                out.x+=keep*(src.from.x*k-out.x);
+                out.y+=keep*(src.from.y*k-out.y);
+                out.z+=keep*(src.from.z*k-out.z);
+            }
+            if(!end && pending && s.last.depth>0)out=s.last;
+            if(s.cancel && s.stopped && !s.retries && frameNow-s.stopped<180000000LL){float u=(frameNow-s.stopped-110000000LL)/70000000.f;float k=(1-u)*(1-u)*(1+2*u);out=s.last;out.x*=k;out.y*=k;out.z*=k;end=ended[i]=false;}
+            if(portraitClose && paired && m.iconRot && !end && !s.cancel && !pending){
+                float lo=joinOpt[0].load()*.01f,hi=joinOpt[1].load()*.01f;
+                float u=fminf(1.f,fmaxf(0.f,(p-lo)/(hi-lo)));
+                // Preserve peak at p=.56, then ease out only during the final handoff.
+                float edge=fminf(1.f,fmaxf(0.f,(p-fmaxf(lo,.60f))/fmaxf(.01f,hi-fmaxf(lo,.60f))));
+                float w=edge*edge*(3.f-2.f*edge)*.01f;
+                out.x*=1-w*joinOpt[2].load();out.y*=1-w*joinOpt[3].load();out.z*=1-w*joinOpt[4].load();
+                out.depth*=1+w*(joinOpt[s.m.icon?5:6].load()-100);
+            }
+            if(stripAlpha && (s.m.icon || s.dimmed)){
+                float alpha=1.f;
+                if(s.m.icon && portraitClose && paired && nativeClose && !pending && !s.cancel && !end && !expanding && s.id==anchor.id && boxW>0 && m.iw>0 && m.ih>0){
+                    float ratio=boxH/boxW*m.iw/m.ih;
+                    float u=fminf(1.f,fmaxf(0.f,(ratio-1.48f)/.38f));
+                    alpha=1.f-.80f*u*u*(3.f-2.f*u);
+                }
+                // Keep coverage through a reversal, including the interval before the new size stream arrives.
+                if(s.m.icon && paired && !end && !s.cancel && m.h>=m.w && (pending || (reopen && anchor.reversing) || (portraitClose && s.reversing && !nativeClose)) && anchor.id>=0){
+                    const auto& liveBox=frame[anchor.id%16];
+                    if(liveBox.id==anchor.id && frameNow-liveBox.at<50000000LL && liveBox.w>0 && m.ih>0){
+                        float ratio=liveBox.h/liveBox.w*m.iw/m.ih;
+                        float u=fminf(1.f,fmaxf(0.f,(ratio-1.48f)/.38f));
+                        alpha=1.f-.80f*u*u*(3.f-2.f*u);
+                    }else if(s.dimmed && t<.45f)alpha=s.lastDim;
+                }
+                s.lastDim=alpha;
+                if(alpha<1.f || s.dimmed){hasOps=true;stripAlpha(tx,&s.sc,alpha);}
+                s.dimmed=alpha<1.f;
+            }
             output[i]=out;
             if(traceMotion) __android_log_print(ANDROID_LOG_INFO,"FlexMotionTrace","%s id=%d layer=%d icon=%d rev=%u reverse=%d blend=%d gain=%.3f phase=%.3f damping=%.3f response=%.3f depth=%.1f ms=%.1f grid=%.2f estimated=%.3f tiltDeg=%.2f rollDeg=%.2f paired=%d end=%d cancel=%d",m.opening?"open":"close",s.id,s.layer,int(s.m.icon),s.rev,int(s.reversing),int(src.blendStart!=0),v,phase,m.damping,m.response,out.depth,t*1000,m.grid,p,hypotf(out.x,out.y)*57.29578f,out.z*57.29578f,int(paired),int(end),int(s.cancel));
-            if(false){ // Diagnostic isolation: leave all radius channels to launcher.
-                const Slot& other=paired?batch[mate[i]]:s;
-                float u=fminf(1,fmaxf(0,p));
-                bool both=allowRadius(m.opening,start,closeStamp)&&paired&&s.id==other.id&&s.id>=0&&s.m.corners.ready()&&other.m.corners.ready()&&!s.reversing&&!other.reversing&&!other.cancel;
-                mod[i]=both&&!end&&u>0&&u<1;
-                bool interrupted=s.cancel||other.cancel||s.reversing||other.reversing||s.begin>s.seen;
-                float restore=restoreAt(s,allowRadius(m.opening,start,closeStamp)?u:s.lastP);
-                write[i]=mod[i]||restore>=0.f;
-                if(traceMotion)DIAG("layer=%d id=%d valid=%d dirty=%d interrupted=%d mod=%d write=%d pull=%d",s.layer,s.id,int(s.m.corners.ready()),int(s.dirty),int(interrupted),int(mod[i]),int(write[i]),int(pull));
-                if(write[i]){
-                    auto& c=mod[i]?s.m.corners:s.saved;
-                    cp[i]=mod[i]?u:restore;
-                    float minR=4096.f,maxR=0;
-                    R r{rv,{}};
-                    for(int j=0;j<8;j++){
-                        auto& a=r.a[j/2];a.vt=vv;
-                        float radius=c.value(j,cp[i],m.opening,m.x,m.y,mod[i]&&!pull);
-                        if(!mod[i] && !(radius>0.f))radius=c.value(j,s.lastP,m.opening,m.x,m.y,false);
-                        if(pull&&mod[i])radius=corner::pull(radius,j,m.x,m.y,m.opening?cp[i]:1-cp[i],amplitude.load()*.01f);
-                        minR=fminf(minR,radius);maxR=fmaxf(maxR,radius);
-                        (j%2?a.y:a.x)=fminf(4096.f,radius);
-                    }
-                    if(safeCorners(c,minR,maxR))setter(tx,&s.sc,&r);
-                    else {write[i]=mod[i]=false;}
-                    DIAG("layer=%d minR=%.2f maxR=%.2f submitted=%d",s.layer,minR,maxR,int(write[i]));
-                }
-            }
-            if(m.iconRot && (end||fabsf(out.x)+fabsf(out.y)+fabsf(out.z)<=1e-5f) && (fabsf(s.last.x)+fabsf(s.last.y)+fabsf(s.last.z)>1e-5f)){sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);}
+            if(m.iconRot && (end||fabsf(out.x)+fabsf(out.y)+fabsf(out.z)<=1e-5f) && (fabsf(s.last.x)+fabsf(s.last.y)+fabsf(s.last.z)>1e-5f)){{hasOps=true;sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);}}
             else if(m.iconRot){
                 // 开启：完全等同 v1.1.27——零旋转不提交，无收尾清零
                 if(fabsf(out.x)+fabsf(out.y)+fabsf(out.z)>1e-5f)
-                    sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
+                    {hasOps=true;sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));}
             }else if(s.m.icon){
                 // 关闭：图标层不参与旋转，避免边缘白线
             }else if(end){
-                sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);
+                {hasOps=true;sys.rotate(tx,&s.sc,0,0,0,0,0,0,0,0,0,0);}
             }else{
-                sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));
+                {hasOps=true;sys.rotate(tx,&s.sc,out.x,out.y,out.z,0,0,0,0,0,45,out.depth/fmaxf(.02f,scale));}
             }
         }
     }
@@ -631,17 +749,17 @@ void tick(int64_t stamp){
         for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].rev!=batch[i].rev)fresh=false;
         pthread_mutex_unlock(&lock);
         if(!fresh||closeStamp!=lastClose.load()){DIAG("skip stale transaction");sys.destroy(tx);return;}
-        err=sys.apply(tx,false,false);if(err)DIAG("apply error=%d",int(err));sys.destroy(tx);
+        err=hasOps?sys.apply(tx,false,false):0;if(err)DIAG("apply error=%d",int(err));sys.destroy(tx);
         if(!err){pthread_mutex_lock(&lock);
             for(int i=0;i<8;i++)if(batch[i].sc&&slots[i].sc==batch[i].sc&&batch[i].sc){
                 auto& slot=slots[i];
+                slot.dimmed=batch[i].dimmed;slot.lastDim=batch[i].lastDim;
                 if(slot.rev!=batch[i].rev)continue;
-                if(write[i]){
-                    if(slot.dirty!=mod[i])DIAG("layer=%d mod=%d progress=%f",slot.layer,mod[i],cp[i]);
-                    slot.dirty=mod[i];slot.saved=mod[i]?batch[i].m.corners:Radii{};slot.lastP=mod[i]?cp[i]:0.f;
-                }
                 
-                slots[i].last=output[i];slots[i].seen=now();}
+                if(slot.cancel&&slot.stopped&&!ended[i])continue;auto at=now();float dt=float(at-slot.seen)*1e-9f;
+                auto speed=[&](float a,float b){return fmaxf(-2.f,fminf(2.f,(b-a)/dt));};
+                slot.velocity=slot.last.depth>0 && dt>=.003f && dt<=.05f ? Pose{speed(slot.last.x,output[i].x),speed(slot.last.y,output[i].y),speed(slot.last.z,output[i].z),0}:Pose{};
+                slot.baseH=batch[i].baseH;slot.returnP=batch[i].returnP;slot.trough=batch[i].trough;slot.expanding=batch[i].expanding;slot.last=output[i];slot.seen=at;}
             pthread_mutex_unlock(&lock);}
     }
     for(int i=0;i<8;i++){
@@ -737,7 +855,7 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
     char bend[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.bend",bend);bendTest=bend[0]=='1';
     uintptr_t b=resolve();
     if(!b){ __android_log_print(ANDROID_LOG_WARN,"FlexMotion","disabled: libgui symbols unavailable");return loaded; }
-    if(bendTest){
+    {
         uintptr_t verified=0;bool prev=strictBuild;strictBuild=true;dl_iterate_phdr(findGui,&verified);strictBuild=prev;
         P fn=verified==b?guiSym("_ZN7android19SFAnimationListener23onSFAnimationHomeParamsENS_3gui14CallAnimParamsEi",b):nullptr;
 
@@ -753,12 +871,6 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
     }
     int st=pStop?api->hook(pStop,(P)onStop,(P*)&stop):-1;
     int ad=pAdj?api->hook(pAdj,(P)onAdjust,(P*)&adjust):-1;
-    char flag[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.corners",flag);
-    setter=(decltype(setter))guiSym("_ZN7android21SurfaceComposerClient11Transaction15setCornerRadiusERKNS_2spINS_14SurfaceControlEEERKNS_3gui11CornerRadiiE",b);
-    rv=uintptr_t(guiSym("_ZTVN7android3gui11CornerRadiiE",b));vv=uintptr_t(guiSym("_ZTVN7android3gui4Vec2E",b));
-    bool abi=rv&&vv&&setter&&!st&&!ad;rv+=16;vv+=16;
-    char soft[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.pull",soft);
-    char level[PROP_VALUE_MAX]={};if(__system_property_get("debug.flexmotion.pull_amt",level)>0)amplitude.store(bound(atoi(level),0,200));
     char dbg[PROP_VALUE_MAX]={};__system_property_get("debug.flexmotion.logs",dbg);traceMotion=dbg[0]=='1';
     if((traceMotion||bendTest)&&!st&&!ad){
       P link=guiSym("_ZN7android21SurfaceComposerClient11Transaction8reparentERKNS_2spINS_14SurfaceControlEEES6_",b);
@@ -767,8 +879,6 @@ extern "C" JNIEXPORT Callback native_init(const API* api){
       __android_log_print(ANDROID_LOG_INFO,"FlexParent","observer=%d",status);
       }
     }
-    DIAG("pull amount=%d",amplitude.load());
-    pullMode.store(abi&&!strcmp(soft,"1")&&amplitude.load()>0);enabled.store(pullMode.load()||(abi&&!strcmp(flag,"1"))); DIAG("pull=%d",int(pullMode.load()));DIAG("strict=%d abi=%d enabled=%d getDef=%p mirror=%p bend=%d",int(strictBuild),abi,enabled.load(),(void*)getDef,(void*)mirrorSf,int(bendTest));
     pthread_t t;int rc=pthread_create(&t,nullptr,run,nullptr);if(!rc)pthread_detach(t);
     __android_log_print(ANDROID_LOG_INFO,"FlexMotion","start=0 stop=%d adjust=%d thread=%d",st,ad,rc);
     return loaded;

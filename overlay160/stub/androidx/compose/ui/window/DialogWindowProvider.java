@@ -1,0 +1,1 @@
+package androidx.compose.ui.window; public interface DialogWindowProvider{android.view.Window getWindow();}
